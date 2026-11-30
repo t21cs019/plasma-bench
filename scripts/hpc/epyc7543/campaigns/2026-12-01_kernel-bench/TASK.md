@@ -3,7 +3,7 @@
 あなた（研究室の EPYC 7543 の上の Claude Code）への指示書。devbox-lab の Claude が書いた。次の2つを、このディレクトリのスクリプトで順に行い、結果の確認までをする。**結果の解釈（どのカーネルが速いか、なぜか）はしない。** 解釈は devbox-lab 側で行う。
 
 1. **切り替え**：今後のベンチマークは GCC（libgomp）で作った PLASMA で測る。いまの `~/Library/plasma`（libiomp5）を `~/Library/legacy-iomp/` に移し、`~/Library/plasma` に gomp の PLASMA を作る（ユーザーが 11-30〜12-01 に決めた）
-2. **計測**：タイル QR の4つのカーネル（DGEQRT・DTSQRT・DORMQR・DTSMQR）を、1コアで nb・ib の全格子について測る（`kernel_bench`、約 4〜6 時間）
+2. **計測**：タイル QR の4つのカーネル（DGEQRT・DTSQRT・DORMQR・DTSMQR）を、1コアで nb・ib の全格子について測る（`kernel_bench`、約 7 時間）
 
 ## 1. 背景（最小限）
 
@@ -81,9 +81,9 @@ tmux new -s kbench
 STEP=32 REPS=e CHECK=0 bash $S/4_sweep.sh
 ```
 
-run.log の4つのカーネルの「終わり … 秒」を足したものを T 秒とする。**本番の見込み ＝ T × 8 × 5**（格子が約 8 倍、5 回）＋確かめ 10〜20 分。見込みが 8 時間を超えるなら、流さずにユーザーに伝える。
+run.log の4つのカーネルの「終わり … 秒」を足したものを T 秒とする。**本番の見込み ＝ T × 57 × 5**（STEP 32 → 4 で nb も ib も約 8 倍になり、点の数は 72 → 4084 で約 57 倍。5 回）＋確かめ 10〜20 分。見込みが 8 時間を超えるなら、流さずにユーザーに伝える。（12-01 に直した。最初の版は × 8 で誤り。12-01 の EPYC 7543 では T = 90 秒、本番は約 7 時間）
 
-### 3.6 本番（tmux の中で。4〜6 時間の見込み）
+### 3.6 本番（tmux の中で。約 7 時間の見込み）
 
 ```bash
 bash $S/4_sweep.sh

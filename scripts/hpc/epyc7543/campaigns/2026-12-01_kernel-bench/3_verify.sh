@@ -47,7 +47,7 @@ echo "## 正しさ（p = 32、size 1024、--test=y）"
 OMP_NUM_THREADS=32 OMP_PLACES=cores OMP_PROC_BIND=close "${PT}" dgeqrf --dim=1024x1024 --nb=64 --ib=16 --test=y 2>&1 | tail -3
 echo "## 参考の時間（p = 32、size 4096、nb 192、ib 48、3 回。数字は解釈しない）"
 for r in 1 2 3; do
-    OMP_NUM_THREADS=32 OMP_PLACES=cores OMP_PROC_BIND=close "${PT}" dgeqrf --dim=4096x4096 --nb=192 --ib=48 --test=n 2>&1 | tail -1
+    OMP_NUM_THREADS=32 OMP_PLACES=cores OMP_PROC_BIND=close "${PT}" dgeqrf --dim=4096x4096 --nb=192 --ib=48 --test=n 2>&1 | awk '$3 ~ /^[0-9]+\.[0-9]+$/ && $4 ~ /^[0-9]+\.[0-9]+$/ {print "Time=" $3, "Gflop/s=" $4; exit}'
 done
 echo "## kernel_bench（core 1、nb 64、ib 16、20 回）"
 for k in dgeqrt dtsqrt dormqr dtsmqr; do
