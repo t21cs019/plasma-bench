@@ -7,6 +7,8 @@
 
 全体で約 2 時間半。A を先に流し、A が終わってから B を流す（同時に流さない）。
 
+> **2026-12-01 追記（必ず読む）：** EPYC 7543 の `~/Library/plasma` は GCC（libgomp）で作り直したもの（今後のメイン）になり、11-10〜11-25 の計測で使った plasmatest（libiomp5）は `~/Library/legacy-iomp/plasma/` に移した（`campaigns/2026-12-01_kernel-bench`。移す前に流すときは元の場所のまま）。この計測は**過去の plasmatest で流す**。3つのスクリプトは `hpc_setup` の直後に `legacy_env.sh` を読み、`PLASMA_TEST` を過去の plasmatest に向け、plasmatest・libplasma・libplasma_core_blas・libopenblas の md5 が 11-25 の preflight と同じかを確かめる。`[ok] legacy_env:` が4行出ればよい。`[ERROR] legacy_env:` が出たら計測せずに止め、ユーザーに伝える（`legacy_env.sh` は直さない）。REPORT.md にこの4行を写す。
+
 ## 1. 何をするのか（背景は最小限）
 
 前回（`2026-11-24_libgomp-ab`）と同じ plasmatest・libplasma・OpenBLAS のまま、`plasmatest dgeqrf` を流す。OpenMP のランタイムは、libiomp5（いままでどおり）か、gompfwd.so を LD_PRELOAD して libgomp に替えたもの。

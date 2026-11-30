@@ -44,6 +44,7 @@ MAX_OTHER_CPU=${MAX_OTHER_CPU:-100}
 FORCE=${FORCE:-0}
 
 hpc_setup
+source "${HERE}/legacy_env.sh"   # 2026-12-01：過去の plasmatest（libiomp5）に向け、md5 で確かめる
 hpc_select_nodes "${P}"
 GOMPFWD="${HERE}/gompfwd/gompfwd.so"
 [ -f "${GOMPFWD}" ] || bash "${HERE}/mk_gompfwd.sh" "${PLASMA_TEST}" "${HERE}/gompfwd"

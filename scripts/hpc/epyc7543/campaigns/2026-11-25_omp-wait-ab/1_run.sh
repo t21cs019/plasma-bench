@@ -50,6 +50,7 @@ command -v perf > /dev/null || { echo "[ERROR] perf が無い"; exit 1; }
 perfev_resolve || exit 1
 
 hpc_setup
+source "${HERE}/legacy_env.sh"   # 2026-12-01：過去の plasmatest（libiomp5）に向け、md5 で確かめる
 SO="${HERE}/shim/obshim.so"
 if [ ! -f "${SO}" ] || [ "${HERE}/shim/obshim.c" -nt "${SO}" ]; then
     gcc -O2 -Wall -fPIC -shared -o "${SO}" "${HERE}/shim/obshim.c" -ldl -lpthread
