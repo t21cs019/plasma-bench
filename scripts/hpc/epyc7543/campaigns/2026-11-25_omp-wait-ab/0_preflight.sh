@@ -36,6 +36,7 @@ echo "# git: $(git -C "${PB}" rev-parse --abbrev-ref HEAD) $(git -C "${PB}" rev-
 # shellcheck source=/dev/null
 source "${PB}/scripts/hpc/lib/common.sh"
 hpc_setup
+source "${HERE}/legacy_env.sh"   # 2026-12-01：過去の plasmatest（libiomp5）に向け、md5 で確かめる
 # shellcheck source=/dev/null
 source "${HERE}/rt.sh"
 # shellcheck source=/dev/null
