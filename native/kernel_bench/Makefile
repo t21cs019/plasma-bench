@@ -1,5 +1,5 @@
 # kernel_bench：4つのカーネルの1コア計測（2026-11-30）。
-# 自前ビルドの PLASMA と OpenBLAS（GCC、libgomp）にリンクする。
+# 自前ビルドの PLASMA と OpenBLAS（GCC、libgomp）にリンクする。RPATH（--disable-new-dtags）なので LD_LIBRARY_PATH より優先される。
 #   別の場所のとき: make PLASMA=/path/to/plasma OPENBLAS=/path/to/openblas
 
 CC = gcc
@@ -10,7 +10,7 @@ BUILD = build
 
 INC = -I$(PLASMA)/include -I$(PLASMA)/include/plasma -I$(OPENBLAS)/include
 LIBS = -L$(PLASMA)/lib -L$(OPENBLAS)/lib -lplasma_core_blas -lplasma -lopenblas -lm \
-       -Wl,-rpath,$(PLASMA)/lib -Wl,-rpath,$(OPENBLAS)/lib
+       -Wl,--disable-new-dtags -Wl,-rpath,$(PLASMA)/lib -Wl,-rpath,$(OPENBLAS)/lib
 
 all: $(BUILD)/kernel_bench
 
