@@ -48,15 +48,22 @@ git log --oneline -1
 
 echo "## PLASMA を GCC で作る"
 RP="-Wl,--disable-new-dtags"
-env -u MKLROOT CC=gcc CXX=g++ FC=gfortran cmake -S . -B build-gomp \
+# PLASMA の CMakeLists.txt は BLA_PREFER_PKGCONFIG を ON にするので、PkgConfig を無効にすると FindBLAS が
+# pkg_check_modules を呼べずに止まる（12-01 の 1 回目）。PkgConfig は有効のまま、見える .pc を
+# ~/Library/openblas（0.3.28）だけにする。/usr/local の OpenBLAS 0.3.30.dev の openblas.pc を拾わないため。
+env -u MKLROOT -u PKG_CONFIG_PATH PKG_CONFIG_LIBDIR="${OB}/lib/pkgconfig" CC=gcc CXX=g++ FC=gfortran cmake -S . -B build-gomp \
     -DCMAKE_C_COMPILER=gcc -DCMAKE_Fortran_COMPILER=gfortran \
     -DCMAKE_INSTALL_PREFIX="${PL}" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON \
     -DBLAS_LIBRARIES="${OB}/lib/libopenblas.so" -DLAPACK_LIBRARIES="${OB}/lib/libopenblas.so" \
     -DCBLAS_LIBRARIES="${OB}/lib/libopenblas.so" -DLAPACKE_LIBRARIES="${OB}/lib/libopenblas.so" \
     -DCBLAS_INCLUDE_DIRS="${OB}/include" -DLAPACKE_INCLUDE_DIRS="${OB}/include" \
     -DCMAKE_INSTALL_RPATH="${PL}/lib;${OB}/lib" -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON \
     -DCMAKE_EXE_LINKER_FLAGS="${RP}" -DCMAKE_SHARED_LINKER_FLAGS="${RP}"
+echo "## cmake が選んだ BLAS・LAPACK（~/Library/openblas の外があれば止める）"
+grep -E "^(BLAS|LAPACK|CBLAS|LAPACKE)[A-Za-z_]*(LIBRARIES|INCLUDE_DIRS|LIBRARY)[^=]*=" build-gomp/CMakeCache.txt | tee build-gomp/blas_choice.txt
+if grep -E "=.*/" build-gomp/blas_choice.txt | grep -v "${OB}" | grep -qE "/usr/local|openblas|mkl"; then
+    echo "[ERROR] ~/Library/openblas 以外の BLAS・LAPACK が選ばれた。止める"; exit 1
+fi
 cmake --build build-gomp -j"$(nproc)"
 cmake --install build-gomp
 cp include/plasma_core_blas_*.h include/core_lapack*.h "${PL}/include/"
