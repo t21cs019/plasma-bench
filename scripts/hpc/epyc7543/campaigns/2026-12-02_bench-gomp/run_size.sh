@@ -154,7 +154,7 @@ if [ "${MODE}" = ab ]; then
     AB_EXPECT=0; for nb in ${AB_NBS}; do AB_EXPECT=$((AB_EXPECT + $(seq 8 8 $((nb / 2)) | wc -l))); done
     D="${OUT_ROOT}/ab_s${AB_SIZE}_$(date +%Y%m%d_%H%M%S)"
     mkdir -p "${D}"
-    exec > >(tee -a "${D}/log.txt") 2>&1
+    exec > >(exec 9>&-; tee -a "${D}/log.txt") 2>&1
     hpc_meta > "${D}/meta.txt"
     echo "plasmatest md5: $(md5sum "$(readlink -f "${PLASMA_TEST}")" | cut -d' ' -f1)" >> "${D}/meta.txt"
     echo "AB_SIZE=${AB_SIZE} AB_NBS=${AB_NBS} AB_ROUNDS=${AB_ROUNDS} 点の数=${AB_EXPECT}" | tee -a "${D}/meta.txt"
@@ -218,7 +218,7 @@ if [ "${MODE}" = bindab ]; then
     BA_SIZE=${BA_SIZE:-1024}; BA_NBS=${BA_NBS:-"64 80 96 112 128 192 256"}; BA_ROUNDS=${BA_ROUNDS:-10}
     D="${OUT_ROOT}/bindab_s${BA_SIZE}_$(date +%Y%m%d_%H%M%S)"
     mkdir -p "${D}"
-    exec > >(tee -a "${D}/log.txt") 2>&1
+    exec > >(exec 9>&-; tee -a "${D}/log.txt") 2>&1
     hpc_meta > "${D}/meta.txt"
     echo "BA_SIZE=${BA_SIZE} BA_NBS=${BA_NBS} BA_ROUNDS=${BA_ROUNDS} test=y numactl ${NUMACTL_ARGS[*]}" | tee -a "${D}/meta.txt"
     for c in close none; do
@@ -285,7 +285,7 @@ fi
 # --- 準備（初回）・再開 ------------------------------------------------------------
 mkdir -p "${WORK}" "${DONE_DIR}"
 LOG="${WORK}/run.log"
-exec > >(tee -a "${LOG}") 2>&1
+exec > >(exec 9>&-; tee -a "${LOG}") 2>&1
 MD5=$(md5sum "$(readlink -f "${PLASMA_TEST}")" | cut -d' ' -f1)
 COND="P=${P} SIZE=${SIZE} REP=${REP} NB=${NB_MIN}-${NB_MAX} STEP=${STEP} IB_MIN=${IB_MIN} test=${TEST} bind=${BIND} trials=1"
 
@@ -369,9 +369,11 @@ mhz_now() { awk '/^cpu MHz/ {s += $4; n++; if (!mn || $4 < mn) mn = $4; if ($4 >
 [ -f "${WORK}/clock.txt" ] || echo "# 時刻 平均MHz 最小 最大（全 CPU、60 秒ごと）" > "${WORK}/clock.txt"
 # fd 9（.lock）を閉じてから回す。閉じないと、本体が終わったあとも sleep がロックを最大 60 秒持ち、
 # 続けて流した次の run_size.sh が「別の run_size.sh が動いている」で止まる（12-02 に EPYC で起きた）
-( exec 9>&-; while :; do echo "$(date '+%F %T') $(mhz_now)"; sleep 60; done ) >> "${WORK}/clock.txt" &
+# 12-02 2 回目の直し：sleep が stderr（tee へのパイプ）も持っていたので、tee が最大 60 秒残ってロックを持っていた。
+# 裏の処理は stderr も閉じ、tee の側でも fd 9 を閉じ、終わるときは子の sleep も止める
+( exec 9>&- 2>/dev/null; while :; do echo "$(date '+%F %T') $(mhz_now)"; sleep 60; done ) >> "${WORK}/clock.txt" &
 SAMPLER=$!
-trap 'kill ${SAMPLER} 2>/dev/null || true' EXIT
+trap 'pkill -P ${SAMPLER} 2>/dev/null; kill ${SAMPLER} 2>/dev/null || true' EXIT
 
 # --- nb ごとに流す ----------------------------------------------------------------
 mkdir -p "${WORK}/aborted"
