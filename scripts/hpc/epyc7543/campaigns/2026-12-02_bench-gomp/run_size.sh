@@ -1,0 +1,269 @@
+#!/usr/bin/env bash
+# =============================================================================
+# run_size.sh — EPYC 7543 で、タイル QR のベンチマーク（nb・ib の全格子）を gomp の PLASMA で
+#               1 size × 1 反復ぶん流す。止まっても同じコマンドで続きから再開する。
+#
+#   使い方（リポジトリの直下で。tmux の中で）:
+#       bash scripts/hpc/epyc7543/campaigns/2026-12-02_bench-gomp/run_size.sh 1024 1
+#       bash scripts/hpc/epyc7543/campaigns/2026-12-02_bench-gomp/run_size.sh check   # 事前確認だけ（計測しない）
+#
+#   格子（過去の epyc_s1_smt-off と同じ。tileQR_data の spec/plan.yaml）:
+#       p = 32、nb 32〜512、ib 8〜nb/2。刻みは nb も ib も size ≤ 4096 で 4、それより大きいと 8
+#       1 size・1反復の点の数：size ≤ 4096 は 3963、8192・16384 は 1022
+#   測り方は scripts/hpc/lib/tileqr_sweep.sh と同じ：common.sh の関数で numactl（--cpunodebind・--membind）、
+#       OMP_PLACES=cores・OMP_PROC_BIND=close、`python -m plasma_perf bench tileqr --trials 1`
+#       （plasmatest dgeqrf、--test は既定の y。GFlops は分解だけの時間から出る）。
+#       違いは nb を1つずつ呼ぶこと（再開と、nb ごとの他ユーザーの確認のため）だけ。
+#
+#   結果: results/bench-gomp/
+#       epyc_s1_smt-off_gomp/epyc-gomp_size<S>_nb32-512_th32_t1_<開始の日付>_<時刻>.csv   … 終わったものだけ
+#           （tileQR_data の raw_data/<config>/ にそのまま置ける名前。列 threads,size,nb,ib,GFlops）
+#           同じ名前の _meta.txt・_affinity.txt・_clock.txt・_nbtimes.txt・_waits.txt
+#       work/size<S>_r<REP>/   … 途中のもの（nb ごとの nbNNN.csv、run.log など）。終わっても消さない
+#
+#   再開: 終わった nb（work/.../nbNNN.csv）は飛ばす。途中で止まった nb は .partial を aborted/ に移して最初から。
+#         正規の結果（epyc_s1_smt-off_gomp/ の CSV）は、全 nb がそろって行数が合ったときに mv で一度に置く。
+#
+#   上書きできる変数（devbox での試しなど。既定から変えると結果は results/bench-gomp_trial/ に入る）:
+#       P（32）、NB_MIN（32）、NB_MAX（512）、STEP（size で 4 か 8）
+#       CPU_LIMIT（100。他ユーザーの合計 % がこれを超えたら待つ）、WAIT_MAX（120。1つの nb の前に待つ上限・分。超えたら止める）
+#       OUT_ROOT（結果の置き場所）
+# =============================================================================
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PB="$(cd "${HERE}/../../../../.." && pwd)"
+
+CONFIG_NAME=epyc_s1_smt-off_gomp      # tileQR_data の config（raw_data/<config>/）
+NODE_TAG=epyc-gomp                    # ファイル名の先頭（tileQR_data の node）。gomp で測ったことが名前で分かる
+IB_MIN=8
+
+MODE=run
+if [ "${1:-}" = check ]; then
+    MODE=check
+    SIZE=1024; REP=0
+else
+    SIZE=${1:?"使い方: run_size.sh SIZE REP（例 run_size.sh 1024 1）／ run_size.sh check"}
+    REP=${2:?"使い方: run_size.sh SIZE REP（例 run_size.sh 1024 1）"}
+fi
+[[ "${SIZE}" =~ ^[0-9]+$ && "${REP}" =~ ^[0-9]+$ ]] || { echo "[ERROR] SIZE と REP は数字"; exit 1; }
+
+if [ "${SIZE}" -le 4096 ]; then STEP_DEF=4; else STEP_DEF=8; fi
+P=${P:-32}; NB_MIN=${NB_MIN:-32}; NB_MAX=${NB_MAX:-512}; STEP=${STEP:-${STEP_DEF}}
+CPU_LIMIT=${CPU_LIMIT:-100}; WAIT_MAX=${WAIT_MAX:-120}
+
+TRIAL=0
+[ "${P}" = 32 ] && [ "${NB_MIN}" = 32 ] && [ "${NB_MAX}" = 512 ] && [ "${STEP}" = "${STEP_DEF}" ] || TRIAL=1
+case " 1024 2048 4096 8192 16384 " in *" ${SIZE} "*) ;; *) TRIAL=1 ;; esac
+if [ "${TRIAL}" = 1 ]; then
+    OUT_ROOT=${OUT_ROOT:-${PB}/results/bench-gomp_trial}
+    echo "[note] 本番と違う条件（P=${P} SIZE=${SIZE} NB=${NB_MIN}-${NB_MAX} STEP=${STEP}）。結果は ${OUT_ROOT}"
+else
+    OUT_ROOT=${OUT_ROOT:-${PB}/results/bench-gomp}
+fi
+DONE_DIR="${OUT_ROOT}/${CONFIG_NAME}"
+WORK="${OUT_ROOT}/work/size${SIZE}_r${REP}"
+mkdir -p "${OUT_ROOT}"
+
+# --- すでに終わっていれば何もしない ---------------------------------------------
+if [ "${MODE}" = run ] && [ -f "${WORK}/final_name.txt" ] && [ -f "${DONE_DIR}/$(cat "${WORK}/final_name.txt")" ]; then
+    echo "[済み] size ${SIZE} r${REP}: ${DONE_DIR}/$(cat "${WORK}/final_name.txt")"
+    exit 0
+fi
+
+# --- 同時に2つ流さない ----------------------------------------------------------
+exec 9> "${OUT_ROOT}/.lock"
+flock -n 9 || { echo "[ERROR] 別の run_size.sh が動いている（${OUT_ROOT}/.lock）。終わるのを待つ"; exit 1; }
+
+# --- 環境（tileqr_sweep.sh と同じ関数）-------------------------------------------
+export MACHINE=epyc7543
+# shellcheck source=/dev/null
+source "${PB}/scripts/hpc/lib/common.sh"
+hpc_setup                       # cd リポジトリ、plasma-workspace の config.sh（PLASMA_TEST など）、PY、SMT
+other_cpu() { python3 "${HERE}/other_cpu.py" 2; }
+
+# --- gomp の plasmatest を読んでいるか（legacy の libiomp5・/usr/local/lib の libplasma なら止める）---
+check_libs() {
+    local want="${HOME}/Library/plasma/bin/plasmatest" l
+    [ "$(readlink -f "${PLASMA_TEST}")" = "$(readlink -f "${want}")" ] \
+        || { echo "[ERROR] PLASMA_TEST=${PLASMA_TEST} が ${want} でない"; exit 1; }
+    [ -z "${LD_PRELOAD:-}" ] || { echo "[ERROR] LD_PRELOAD=${LD_PRELOAD} が設定されている。外してから流す"; exit 1; }
+    l=$(ldd "${PLASMA_TEST}")
+    if echo "${l}" | grep -qE 'libiomp5|libmkl|/usr/local/lib|legacy-iomp'; then
+        echo "[ERROR] plasmatest が legacy（libiomp5・MKL・/usr/local/lib）を読む:"; echo "${l}"; exit 1
+    fi
+    echo "${l}" | grep -qE "libplasma\.so.* => ${HOME}/Library/plasma/lib/" \
+        || { echo "[ERROR] libplasma が ~/Library/plasma/lib から読まれていない:"; echo "${l}"; exit 1; }
+    echo "${l}" | grep -qE "libopenblas\.so.* => ${HOME}/Library/openblas/lib/" \
+        || { echo "[ERROR] libopenblas が ~/Library/openblas/lib から読まれていない:"; echo "${l}"; exit 1; }
+    echo "${l}" | grep -q 'libgomp' || { echo "[ERROR] libgomp を読んでいない:"; echo "${l}"; exit 1; }
+    echo "[ok] plasmatest は gomp（$(echo "${l}" | grep -oE 'libgomp[^ ]* => [^ ]*')）"
+}
+check_libs
+
+if [ "${SMT_TAG}" != smt-off ]; then
+    if [ "${TRIAL}" = 1 ]; then echo "[note] SMT が ${SMT_TAG}（試しなので続ける）"
+    else echo "[ERROR] SMT が ${SMT_TAG}。過去（epyc_s1_smt-off）と条件が違うので流さない。ユーザーに伝える"; exit 1; fi
+fi
+
+hpc_select_nodes "${P}"
+hpc_set_cond close bind
+TAG=$(hpc_cond_tag close bind)
+
+# --- 事前確認だけ（check）--------------------------------------------------------
+if [ "${MODE}" = check ]; then
+    D="${OUT_ROOT}/check_$(date +%Y%m%d_%H%M%S)"
+    mkdir -p "${D}"
+    {
+        hpc_meta
+        echo; echo "# === 確認 ==="
+        echo "other_users_cpu_pct=$(other_cpu)（合計 %、いちばん使っているユーザー）"
+        hpc_check_cores "${P}"
+        hpc_check_affinity "${P}" close "${D}/affinity.txt"
+        echo "plasmatest md5: $(md5sum "$(readlink -f "${PLASMA_TEST}")" | cut -d' ' -f1)"
+        cat "${HOME}/Library/plasma/README.txt" 2>/dev/null || echo "(~/Library/plasma/README.txt なし)"
+        df -h "${PB}" | tail -1
+        hpc_snapshot "check"
+    } 2>&1 | tee "${D}/log.txt"
+    echo "[完了] ${D}/log.txt"
+    exit 0
+fi
+
+# --- 準備（初回）・再開 ------------------------------------------------------------
+mkdir -p "${WORK}" "${DONE_DIR}"
+LOG="${WORK}/run.log"
+exec > >(tee -a "${LOG}") 2>&1
+MD5=$(md5sum "$(readlink -f "${PLASMA_TEST}")" | cut -d' ' -f1)
+COND="P=${P} SIZE=${SIZE} REP=${REP} NB=${NB_MIN}-${NB_MAX} STEP=${STEP} IB_MIN=${IB_MIN} test=y(既定) trials=1"
+
+if [ ! -f "${WORK}/stamp.txt" ]; then
+    date +%Y%m%d_%H%M%S > "${WORK}/stamp.txt"
+    echo "${MD5}" > "${WORK}/plasmatest.md5"
+    echo "${COND}" > "${WORK}/cond.txt"
+    {
+        hpc_meta
+        echo
+        echo "# === 計測条件 ==="
+        echo "${COND}"
+        echo "config: ${CONFIG_NAME}（${CONFIG}_gomp）  node(ファイル名): ${NODE_TAG}  tag: ${TAG}"
+        echo "OMP_PLACES=${OMP_PLACES:-（なし）} OMP_PROC_BIND=${OMP_PROC_BIND:-（なし）} KMP_AFFINITY=${KMP_AFFINITY:-（なし）}"
+        echo "numactl ${NUMACTL_ARGS[*]}"
+        echo "plasmatest md5: ${MD5}"
+        echo "branch: $(git -C "${PB}" branch --show-current 2>/dev/null || echo '?')"
+        echo "CPU_LIMIT=${CPU_LIMIT} WAIT_MAX=${WAIT_MAX}"
+        echo; echo "# === ~/Library/plasma/README.txt ==="
+        cat "${HOME}/Library/plasma/README.txt" 2>/dev/null || echo "(なし)"
+    } > "${WORK}/meta.txt"
+    AFF="${WORK}/affinity.txt"
+    echo "===== 開始 size ${SIZE} r${REP}  $(date '+%F %T') ====="
+else
+    [ "$(cat "${WORK}/plasmatest.md5")" = "${MD5}" ] \
+        || { echo "[ERROR] plasmatest が前回と違う（md5 $(cat "${WORK}/plasmatest.md5") → ${MD5}）。混ぜられないので止める"; exit 1; }
+    [ "$(cat "${WORK}/cond.txt")" = "${COND}" ] \
+        || { echo "[ERROR] 条件が前回と違う（$(cat "${WORK}/cond.txt") → ${COND}）。止める"; exit 1; }
+    AFF="${WORK}/affinity_resume_$(date +%Y%m%d_%H%M%S).txt"
+    echo "===== 再開 size ${SIZE} r${REP}  $(date '+%F %T')（済みの nb: $(ls "${WORK}"/nb[0-9]*.csv 2>/dev/null | wc -l)）====="
+    echo "# === 再開 $(date '+%F %T') plasma-bench $(git -C "${PB}" rev-parse --short HEAD 2>/dev/null) ===" >> "${WORK}/meta.txt"
+fi
+STAMP=$(cat "${WORK}/stamp.txt")
+[ -f "${WORK}/nb_times.csv" ] || echo "nb,start,sec,points,zeros,other_cpu_pct,waited_min,mean_mhz" > "${WORK}/nb_times.csv"
+
+# 待つ・止める（各 nb の前）。結果は WAITED（分）と OTHER（%）
+wait_for_cpu() {
+    local nb=$1 o
+    WAITED=0
+    while :; do
+        o=$(other_cpu)
+        OTHER=${o%% *}
+        [ "${OTHER}" -le "${CPU_LIMIT}" ] && break
+        if [ "${WAITED}" -ge "${WAIT_MAX}" ]; then
+            echo "$(date '+%F %T') nb=${nb} other=${o} 待ち ${WAITED} 分で上限。止める" >> "${WORK}/waits.txt"
+            echo "[STOP] 他のユーザーの CPU が ${o}%（${WAITED} 分待った）。止める。空いたら同じコマンドで再開する"
+            exit 3
+        fi
+        echo "$(date '+%F %T') nb=${nb} other=${o} 1 分待つ（${WAITED} 分め）" | tee -a "${WORK}/waits.txt"
+        sleep 60
+        WAITED=$((WAITED + 1))
+    done
+}
+
+wait_for_cpu "${NB_MIN}"
+hpc_snapshot "開始" >> "${WORK}/meta.txt"
+hpc_check_cores "${P}" | tee -a "${WORK}/meta.txt"
+hpc_check_affinity "${P}" close "${AFF}"
+
+# クロック（60 秒ごと。全 CPU の平均・最小・最大 MHz）
+mhz_now() { awk '/^cpu MHz/ {s += $4; n++; if (!mn || $4 < mn) mn = $4; if ($4 > mx) mx = $4}
+                 END {if (n) printf "%.0f %.0f %.0f", s / n, mn, mx}' /proc/cpuinfo; }
+[ -f "${WORK}/clock.txt" ] || echo "# 時刻 平均MHz 最小 最大（全 CPU、60 秒ごと）" > "${WORK}/clock.txt"
+( while :; do echo "$(date '+%F %T') $(mhz_now)"; sleep 60; done ) >> "${WORK}/clock.txt" &
+SAMPLER=$!
+trap 'kill ${SAMPLER} 2>/dev/null || true' EXIT
+
+# --- nb ごとに流す ----------------------------------------------------------------
+mkdir -p "${WORK}/aborted"
+TOTAL_EXPECT=0
+for nb in $(seq "${NB_MIN}" "${STEP}" "${NB_MAX}"); do
+    nexp=$(seq "${IB_MIN}" "${STEP}" $((nb / 2)) | wc -l)
+    TOTAL_EXPECT=$((TOTAL_EXPECT + nexp))
+    f="${WORK}/nb$(printf %03d "${nb}").csv"
+    [ -f "${f}" ] && continue
+    part="${f%.csv}.partial"
+    if [ -e "${part}" ]; then
+        mv "${part}" "${WORK}/aborted/$(basename "${part}")_$(date +%Y%m%d_%H%M%S)"
+        echo "[note] 途中で止まった nb ${nb} のファイルを aborted/ に移した（${nb} は最初から）"
+    fi
+
+    wait_for_cpu "${nb}"
+    t0=$(date '+%F %T'); e0=${EPOCHREALTIME}; rc=0
+    numactl "${NUMACTL_ARGS[@]}" \
+        "${PY}" -m plasma_perf bench tileqr \
+            --size "${SIZE}" --threads "${P}" \
+            --nb-min "${nb}" --nb-max "${nb}" --ib-min "${IB_MIN}" --step "${STEP}" \
+            --trials 1 --output "${part}" > "${WORK}/.nb.out" 2>&1 || rc=$?
+    sec=$(awk -v a="${e0}" -v b="${EPOCHREALTIME}" 'BEGIN {printf "%.1f", b - a}')
+    cat "${WORK}/.nb.out" >> "${WORK}/points.log"
+    if [ "${rc}" -ne 0 ]; then
+        tail -20 "${WORK}/.nb.out"
+        echo "[ERROR] nb ${nb} で plasma_perf が終了コード ${rc}。止める（同じコマンドで nb ${nb} から再開できる）"
+        exit 1
+    fi
+    rows=$(( $(wc -l < "${part}") - 1 ))
+    if [ "${rows}" -ne "${nexp}" ]; then
+        echo "[ERROR] nb ${nb} の行数 ${rows} が ${nexp} でない。止める（${part} を見る）"
+        exit 1
+    fi
+    zeros=$(awk -F, 'NR > 1 && $5 + 0 <= 0' "${part}" | wc -l)
+    mv "${part}" "${f}"
+    echo "${nb},${t0},${sec},${rows},${zeros},${OTHER},${WAITED},$(mhz_now | cut -d' ' -f1)" >> "${WORK}/nb_times.csv"
+    echo "$(date '+%T') nb=${nb} ${rows} 点 ${sec} 秒 欠測 ${zeros}  other=${OTHER}% 待ち ${WAITED} 分"
+done
+
+# --- まとめて正規の名前で置く ----------------------------------------------------------
+hpc_snapshot "終了" >> "${WORK}/meta.txt"
+NAME="${NODE_TAG}_size${SIZE}_nb${NB_MIN}-${NB_MAX}_th${P}_t1_${STAMP}.csv"
+TMP="${WORK}/.final.csv"
+first=1
+for nb in $(seq "${NB_MIN}" "${STEP}" "${NB_MAX}"); do
+    f="${WORK}/nb$(printf %03d "${nb}").csv"
+    if [ "${first}" = 1 ]; then cat "${f}" > "${TMP}"; first=0; else tail -n +2 "${f}" >> "${TMP}"; fi
+done
+rows=$(( $(wc -l < "${TMP}") - 1 ))
+[ "${rows}" -eq "${TOTAL_EXPECT}" ] || { echo "[ERROR] 合わせた行数 ${rows} が ${TOTAL_EXPECT} でない。止める"; exit 1; }
+sum_sec=$(awk -F, 'NR > 1 {s += $3} END {printf "%.0f", s}' "${WORK}/nb_times.csv")
+sum_wait=$(awk -F, 'NR > 1 {s += $7} END {print s + 0}' "${WORK}/nb_times.csv")
+zeros=$(awk -F, 'NR > 1 && $5 + 0 <= 0' "${TMP}" | wc -l)
+{
+    echo "# === まとめ $(date '+%F %T') ==="
+    echo "rows=${rows} zeros=${zeros} 計測の時間（nb の合計）=${sum_sec} 秒 待ち=${sum_wait} 分"
+    echo "other_users_cpu_pct_end=$(other_cpu)"
+} >> "${WORK}/meta.txt"
+B="${DONE_DIR}/${NAME%.csv}"
+cp "${WORK}/meta.txt" "${B}_meta.txt"
+cp "${WORK}/affinity.txt" "${B}_affinity.txt"
+cp "${WORK}/clock.txt" "${B}_clock.txt"
+cp "${WORK}/nb_times.csv" "${B}_nbtimes.txt"
+[ -f "${WORK}/waits.txt" ] && cp "${WORK}/waits.txt" "${B}_waits.txt"
+mv "${TMP}" "${DONE_DIR}/${NAME}"
+echo "${NAME}" > "${WORK}/final_name.txt"
+rm -f "${WORK}/.nb.out"
+echo "[完了] size ${SIZE} r${REP}: ${DONE_DIR}/${NAME}（${rows} 点、欠測 ${zeros}、${sum_sec} 秒、待ち ${sum_wait} 分）"
