@@ -17,7 +17,7 @@
 - **共用機。** 流す前に他のユーザーの CPU 使用率を確かめる（スクリプトも確かめる）。合計が 100% を超えていたら流さず、ユーザーに伝える。計測中にほかの重い処理を流さない
 - **変えないもの：** `~/Library`（中のものすべて）、`/usr/local`、`/opt`、`~/Download/build_*`、`~/.bashrc`、`scripts/hpc/lib/`。sudo は使わない。パッケージを入れない
 - **消さない。** スクリプトが `[ERROR]` か `[STOP]` で止まったら、手で続きをせずユーザーに伝える
-- **git：** ブランチ `feat/kernel-par` 以外に push しない。main にマージしない。結果（`results/` の下）は git に入れない
+- **git：** ブランチ `feat/epyc-gomp-1202` 以外に push しない。main にマージしない。結果（`results/` の下）は git に入れない
 - **スクリプトを直すとき：** 明らかな不具合だけ直してよい。直したらこのブランチに commit して push し、`REPORT.md` に書く。計測の条件（size、nb、ib、p、K、N_IT、REPS、カーネル、モード、shim、CPU の固定、ライブラリ）は変えない。変えたくなったら止めてユーザーに聞く
 - 迷ったら止める
 
@@ -26,7 +26,7 @@
 ```bash
 cd ~/Workspace/plasma-bench
 git fetch origin
-git switch feat/kernel-par              # 無ければ: git switch -c feat/kernel-par --track origin/feat/kernel-par
+git switch feat/epyc-gomp-1202              # 無ければ: git switch -c feat/epyc-gomp-1202 --track origin/feat/epyc-gomp-1202
 git pull --ff-only
 S=scripts/hpc/epyc7543/campaigns/2026-12-02_kernel-par
 df -h ~                                 # 空きが 5 GB 未満なら止める
