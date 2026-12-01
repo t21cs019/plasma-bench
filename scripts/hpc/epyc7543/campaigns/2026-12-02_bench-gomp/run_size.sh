@@ -8,7 +8,8 @@
 #       bash scripts/hpc/epyc7543/campaigns/2026-12-02_bench-gomp/run_size.sh check   # 事前確認だけ（計測しない）
 #       bash scripts/hpc/epyc7543/campaigns/2026-12-02_bench-gomp/run_size.sh ab      # 検算あり・なしの GFlops の比べ（約 5 分）
 #
-#   検算（plasmatest の --test）：12-01 にユーザーが決めて、本番は --test=n（検算なし）。検算は分解の後に
+#   検算（plasmatest の --test）：12-02 に検算あり（--test=y、過去と同じ）へ戻した。12-01〜02 は --test=n だったが、
+#       検算の有無で GFlops が変わった（size 1024 で −14%、2048 で +6%）。以下の2行は 12-01 の記録：本番は --test=n（検算なし）。検算は分解の後に
 #       行われ、GFlops は分解だけの時間から出るので値は変わらないはず。それを `ab` で先に確かめる。
 #       代わりに、各 size・反復の最初に2点だけ --test=y で流し、pass かを確かめる（FAILED なら止める）。
 #
@@ -17,7 +18,7 @@
 #       1 size・1反復の点の数：size ≤ 4096 は 3963、8192・16384 は 1022
 #   測り方は scripts/hpc/lib/tileqr_sweep.sh と同じ：common.sh の関数で numactl（--cpunodebind・--membind）、
 #       OMP_PLACES=cores・OMP_PROC_BIND=close、`python -m plasma_perf bench tileqr --trials 1`
-#       （plasmatest dgeqrf。--test=n で検算を省く。GFlops は分解だけの時間から出る）。
+#       （plasmatest dgeqrf、--test=y。GFlops は分解だけの時間から出る）。
 #       違いは nb を1つずつ呼ぶこと（再開と、nb ごとの他ユーザーの確認のため）だけ。
 #
 #   結果: results/bench-gomp/

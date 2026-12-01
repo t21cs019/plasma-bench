@@ -17,7 +17,7 @@
 - **変えない**：`~/Library`、`/usr/local`、`/opt`、`~/Download/build_*`、`~/.bashrc`、`scripts/hpc/lib/`。sudo は使わない。パッケージを入れない
 - **消さない。** `results/bench-gomp/` の中も消さない（途中で止まった nb のファイルはスクリプトが `aborted/` に移す）
 - **git：** ブランチ `feat/epyc-gomp-1202` 以外に push しない。main にマージしない。結果（`results/` の下）は git に入れない
-- **スクリプトを直すとき：** 明らかな不具合だけ直してよい。直したらこのブランチに commit して push し、`REPORT.md` に書く。**計測の条件**（size、nb・ib の格子、p、スレッド固定・numactl、plasmatest とライブラリ、`--test=n`、`--trials 1`）は変えない。変えたくなったら止めてユーザーに聞く
+- **スクリプトを直すとき：** 明らかな不具合だけ直してよい。直したらこのブランチに commit して push し、`REPORT.md` に書く。**計測の条件**（size、nb・ib の格子、p、スレッド固定・numactl、plasmatest とライブラリ、`--test=y`、`--trials 1`）は変えない。変えたくなったら止めてユーザーに聞く
 - スクリプトが `[ERROR]` で止まったら、手で続きをせずユーザーに伝える。迷ったら止める
 
 ## 3. 手順
@@ -115,12 +115,12 @@ AB_SIZE=2048 AB_NBS="96 128 192 256" AB_ROUNDS=5 bash $S/run_size.sh ab
 
 1点の時間 ＝ 分解 ＋ 検算（`--test=y`）＋ 1回の固定分。
 
-- 検算はしない（`--test=n`）。下の「--test=y」の列は、過去の条件のときの参考
+- 12-02 から検算あり（`--test=y`）。下の表の「参考：--test=y なら」の列が本番の見積もり（「--test=n」の列は 12-01〜02 の検算なしのときの値）
 - 分解：4/3·size³ / (GFlops·10⁹)。GFlops は過去の EPYC（`tileQR_data/raw/qr_sweep/epyc_s1_smt-off/`、5 反復の平均）。1反復の合計 F は 1024: 178 秒、2048: 430、4096: 1077、8192: 1218、16384: 8470
 - 検算：分解の約 3.5 倍（devbox の 4 コアで 3.4〜3.7 倍、不老・弐の記録から約 3 倍）。中身は dorgqr・dormqr・dsyrk と、1 スレッドの dlange など
 - 固定分：0.05 秒 ＋ 2.2×10⁻⁸·size² 秒（行列を作る dlarnv など。devbox の --test=n で測った）
 
-| size | 点の数 | 分解 F | 固定分 | 1反復（--test=n、本番） | 参考：--test=y なら |
+| size | 点の数 | 分解 F | 固定分 | 1反復（--test=n、12-02 まで） | --test=y（本番） |
 |---|---|---|---|---|---|
 | 1024 | 3963 | 178 秒 | 290 秒 | 468 秒（0.13 時間） | 0.30 時間 |
 | 2048 | 3963 | 430 | 564 | 994（0.28） | 0.69 |
@@ -163,7 +163,7 @@ bash $S/status.sh
 
 ## 7. ファイル
 
-- `run_size.sh SIZE REP` … 1 size × 1 反復（`--test=n`）。`run_size.sh check` は事前確認だけ。`run_size.sh ab` は検算あり・なしの比べ
+- `run_size.sh SIZE REP` … 1 size × 1 反復（`--test=y`。12-02 に戻した）。`run_size.sh check` は事前確認だけ。`run_size.sh ab` は検算あり・なしの比べ
 - `status.sh` … どれが終わったか、見積もりの倍率
 - `other_cpu.py` … 他ユーザーの CPU 使用率（/proc を 2 秒あけて2回読む。ps の %CPU は起動からの平均なので使わない）
 - 結果の中身：`work/size<S>_r<REP>/` に nb ごとの `nbNNN.csv`、`nb_times.csv`（nb ごとの時間・他ユーザー・待ち・MHz）、`clock.txt`（60 秒ごと）、`meta.txt`、`affinity*.txt`、`run.log`、`points.log`。全部そろうと `epyc_s1_smt-off_gomp/` に正規の名前で置く
