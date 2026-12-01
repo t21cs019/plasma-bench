@@ -356,7 +356,17 @@ static void run_qrstep(int kern, plasma_enum_t trans, char tr, int init_qr, int 
             memcpy(R + ((long)K + (long)j * N) * nn, B + ((long)K + (long)j * N) * nn, sizeof(double) * colsz);
         double *Tr = xalloc(sizeof(double) * N * N * tn);
         memcpy(Tr, Tq, sizeof(double) * N * N * tn);
+        /* 比べる相手は並列領域の外で流れる。OpenMP 版の OpenBLAS は、並列領域の外では OMP_NUM_THREADS
+         * （= p）本で計算を分けることがあり、足し算の順番が変わる（12-01 EPYC で 1e-15 台の差）。
+         * 並列領域の中（各スレッドが 1 本で呼ぶ）とそろえるため、ここだけ 1 本にする。
+         * KB_SERIAL_OMP=keep で前の動き（診断用） */
+        const char *keep = getenv("KB_SERIAL_OMP");
+        const int keep_omp = keep && strcmp(keep, "keep") == 0;
+        const int omp_save = omp_get_max_threads();
+        if (!keep_omp) omp_set_num_threads(1);
         for (int j = j0; j < N; j++) qr_column(kern, trans, nb, ib, N, K, j, R, Tr, Wp0, NULL, NULL);
+        omp_set_num_threads(omp_save);
+        printf("# check serial_omp_threads=%d\n", keep_omp ? omp_save : 1);
         double d = 0.0, amax = 0.0, dorig = 0.0, dT = 0.0;
         for (int j = j0; j < N; j++)
             for (long e = 0; e < colsz; e++) {

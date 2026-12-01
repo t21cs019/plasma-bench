@@ -53,6 +53,15 @@ runkb() {
 # 期待の CPU の並び（"0-31" → "0;1;...;31"）
 expect_cpus() { local a=${1%%-*} b=${1##*-}; seq -s';' "${a}" "${b}"; }
 
+echo; echo "## 2a. 診断（12-01 の NG の原因）：比べる相手を OMP 1 本で計算するか（既定）、前のまま p 本か（KB_SERIAL_OMP=keep）"
+echo "#   期待：既定は 0。keep は 0 でない（1e-15 台）かもしれない。keep の値は判定に使わず、書き写すだけ"
+for k in dormqr dtsmqr; do
+    for e in default keep; do
+        KB_SERIAL_OMP=${e} runkb none "${P_VERIFY}" -k "${k}" -n 64 -i 16 -s "${SIZE_VERIFY}" -r 3 -P qrstep -K 0 -C
+        echo "${k} K=0 serial=${e}: $(grep -oE 'serial_omp_threads=[0-9]+' "${OUT}/last.txt") $(grep -oE 'max_abs_diff_vs_serial=[^ ]+' "${OUT}/last.txt")"
+    done
+done | tee "${OUT}/diag_serial_omp.txt"
+
 echo; echo "## 2. 正しさ（p = ${P_VERIFY}、size ${SIZE_VERIFY}、nb 64、ib 16、-C）"
 N=$(( SIZE_VERIFY / 64 ))
 for k in dgeqrt dtsqrt dormqr dtsmqr; do

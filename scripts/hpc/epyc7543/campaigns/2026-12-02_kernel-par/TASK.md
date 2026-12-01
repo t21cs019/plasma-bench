@@ -64,6 +64,8 @@ bash $S/2_verify.sh
 
 `results/kernel-par_verify_<時刻>/log.txt` の最後が `[完了] NG なし` ならよい。`[NG]` が 1 つでもあれば止めて、その行をユーザーに伝える。確かめていること：リンク、4 カーネル × indep・qrstep の答え（p = 32 で、1 スレッドで順に流した結果と差が 0 か）、スレッドが CPU 0〜31 に 1 つずつ固定されているか、shim が効いているか（`n_alloc` > 0）、クロックの取り方、p = 1 の indep と 12-01 の 1 コアの比（0.95〜1.05 の外は `[warn]`、0.90〜1.10 の外は NG）。`[warn]` は数字を写して続けてよい。
 
+**12-01 の NG（qrstep の 8 件、差 1e-15 台）への対応（12-01 夜、devbox-lab）：** 比べる相手（1 スレッドで順に流す計算）は並列領域の外で動くので、OpenMP 版の OpenBLAS が `OMP_NUM_THREADS`（32）本で計算を分け、足し算の順番が変わったと考えた。kernel_bench を直し、比べる相手だけを OpenMP 1 本で計算する（計測の部分は変えていない）。判定は「差がちょうど 0」のまま。**3.2 の `1_build.sh` からやり直す**（作り直さないと直りが入らない）。2_verify.sh の「2a. 診断」が、直した動き（既定）と前の動き（`KB_SERIAL_OMP=keep`）の差を `diag_serial_omp.txt` に書く。既定が 0 で 2 節が NG なしなら、試走に進んでよい。既定でも 0 でなければ止めて、`diag_serial_omp.txt` と NG の行をユーザーに伝える。
+
 ### 3.4 時間の見積もり（tmux の中で。5 分くらい）
 
 ```bash
@@ -96,7 +98,7 @@ bash $S/3_sweep.sh
 
 ## 4. ユーザーに伝えること（最後に）
 
-- 3.3 の NG の有無、`[warn]` の行と p = 1 の比（写すだけ）、`CLOCK_METHOD`
+- 3.3 の NG の有無、`diag_serial_omp.txt` の中身（4 行、写すだけ）、`[warn]` の行と p = 1 の比（写すだけ）、`CLOCK_METHOD`
 - 3.4 の試走の時間と見込み、3.5 の実際の時間
 - 3.6 の表の結果
 - 持ち帰るディレクトリ：`results/kernel-par_check_*`・`kernel-par_bin/`（VERSION.txt と build.log だけでよい）・`kernel-par_verify_*`・`kernel-par_<時刻>`（試走と本番の 2 つ）。devbox-lab の `~/Download/epyc/` に置いてもらう
