@@ -136,24 +136,29 @@ if [ "${MODE}" = check ]; then
 fi
 
 # --- 検算あり・なしの比べ（ab）---------------------------------------------------------
-#   size 1024、nb 64・128・192・256、ib 8〜nb/2（刻み 8）の 40 点を、--test=y と --test=n で交互に 3 巡。
-#   巡ごとに順番を入れ替える（y→n、n→y、y→n）。比べるのは同じ (nb, ib) の GFlops。
+#   既定：size 1024、nb 64・128・192・256、ib 8〜nb/2（刻み 8）の 40 点を、--test=y と --test=n で交互に 3 巡。
+#   巡ごとに順番を入れ替える（奇数巡 y→n、偶数巡 n→y）。比べるのは同じ (nb, ib) の GFlops。
+#   変えられる（12-02 に追加。nb 128 だけ検算なしが遅かった件の確かめ）：
+#     AB_SIZE（1024）、AB_NBS（"64 128 192 256"）、AB_ROUNDS（3）
 if [ "${MODE}" = ab ]; then
-    D="${OUT_ROOT}/ab_$(date +%Y%m%d_%H%M%S)"
+    AB_SIZE=${AB_SIZE:-1024}; AB_NBS=${AB_NBS:-"64 128 192 256"}; AB_ROUNDS=${AB_ROUNDS:-3}
+    AB_EXPECT=0; for nb in ${AB_NBS}; do AB_EXPECT=$((AB_EXPECT + $(seq 8 8 $((nb / 2)) | wc -l))); done
+    D="${OUT_ROOT}/ab_s${AB_SIZE}_$(date +%Y%m%d_%H%M%S)"
     mkdir -p "${D}"
     exec > >(tee -a "${D}/log.txt") 2>&1
     hpc_meta > "${D}/meta.txt"
     echo "plasmatest md5: $(md5sum "$(readlink -f "${PLASMA_TEST}")" | cut -d' ' -f1)" >> "${D}/meta.txt"
+    echo "AB_SIZE=${AB_SIZE} AB_NBS=${AB_NBS} AB_ROUNDS=${AB_ROUNDS} 点の数=${AB_EXPECT}" | tee -a "${D}/meta.txt"
     hpc_check_affinity "${P}" close "${D}/affinity.txt"
-    for round in 1 2 3; do
-        if [ "${round}" = 2 ]; then order="n y"; else order="y n"; fi
-        for nb in 64 128 192 256; do
+    for round in $(seq 1 "${AB_ROUNDS}"); do
+        if [ $((round % 2)) = 0 ]; then order="n y"; else order="y n"; fi
+        for nb in ${AB_NBS}; do
             for t in ${order}; do
                 wait_o=$(other_cpu); o=${wait_o%% *}
                 [ "${o}" -le "${CPU_LIMIT}" ] || { echo "[STOP] 他のユーザーの CPU が ${wait_o}%。空いてから流し直す"; exit 3; }
                 numactl "${NUMACTL_ARGS[@]}" \
                     "${PY}" -m plasma_perf bench tileqr \
-                        --size 1024 --threads "${P}" --test "${t}" \
+                        --size "${AB_SIZE}" --threads "${P}" --test "${t}" \
                         --nb-min "${nb}" --nb-max "${nb}" --ib-min 8 --step 8 \
                         --trials 1 --output "${D}/r${round}_nb${nb}_test${t}.csv" >> "${D}/points.log" 2>&1 \
                     || { echo "[ERROR] round ${round} nb ${nb} test=${t} で失敗。止める（${D}/points.log）"; exit 1; }
@@ -161,12 +166,12 @@ if [ "${MODE}" = ab ]; then
             done
         done
     done
-    python3 -I - "${D}" <<'PYEOF' | tee "${D}/summary.txt"
+    python3 -I - "${D}" "${AB_EXPECT}" "${AB_ROUNDS}" <<'PYEOF' | tee "${D}/summary.txt"
 import csv, glob, os, re, statistics as st, sys
-d = sys.argv[1]
+d = sys.argv[1]; expect = int(sys.argv[2]); rounds = int(sys.argv[3])
 g = {}
 for f in glob.glob(os.path.join(d, "r*_nb*_test*.csv")):
-    m = re.search(r"r(\d)_nb(\d+)_test([yn])", f)
+    m = re.search(r"r(\d+)_nb(\d+)_test([yn])", f)
     for row in csv.DictReader(open(f)):
         g.setdefault((int(row["nb"]), int(row["ib"])), {}).setdefault(m.group(3), []).append(float(row["GFlops"]))
 out = open(os.path.join(d, "ab.csv"), "w")
@@ -174,18 +179,20 @@ out.write("nb,ib,median_y,median_n,ratio_n_over_y\n")
 ratios, zeros, bynb = [], 0, {}
 for (nb, ib), v in sorted(g.items()):
     zeros += sum(x <= 0 for x in v.get("y", []) + v.get("n", []))
-    if len(v.get("y", [])) < 3 or len(v.get("n", [])) < 3:
-        print(f"[NG] nb {nb} ib {ib}: 3 巡そろっていない"); continue
+    if len(v.get("y", [])) < rounds or len(v.get("n", [])) < rounds:
+        print(f"[NG] nb {nb} ib {ib}: {rounds} 巡そろっていない"); continue
     my, mn = st.median(v["y"]), st.median(v["n"])
     r = mn / my if my > 0 else float("nan")
     ratios.append(r); bynb.setdefault(nb, []).append(r)
     out.write(f"{nb},{ib},{my:.4f},{mn:.4f},{r:.4f}\n")
-print(f"点の数 {len(ratios)}（期待 40）、欠測 {zeros}（期待 0）")
+print(f"点の数 {len(ratios)}（期待 {expect}）、欠測 {zeros}（期待 0）")
 for nb, rs in sorted(bynb.items()):
-    print(f"nb {nb}: 検算なし／あり の中央値 {st.median(rs):.3f}（{min(rs):.3f}〜{max(rs):.3f}、{len(rs)} 点）")
+    below = sum(r < 1 for r in rs)
+    flag = "  ← 差あり（中央値が 5% 以上ずれる）" if abs(st.median(rs) - 1) >= 0.05 else ""
+    print(f"nb {nb}: 検算なし／あり の中央値 {st.median(rs):.3f}（{min(rs):.3f}〜{max(rs):.3f}、{len(rs)} 点、1 未満 {below} 点）{flag}")
 m = st.median(ratios) if ratios else float("nan")
 print(f"全体: 検算なし／あり の中央値 {m:.3f}")
-ok = len(ratios) == 40 and zeros == 0 and abs(m - 1) <= 0.02
+ok = len(ratios) == expect and zeros == 0 and abs(m - 1) <= 0.02
 print("[判定] " + ("OK（中央値の差が 2% 以内）。本番を検算なしで流してよい" if ok
       else "要確認（中央値の差が 2% を超えた、または点が欠けた）。本番を流さずユーザーに伝える"))
 PYEOF
