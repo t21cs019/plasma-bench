@@ -18,16 +18,20 @@ from ...core.process import run_process
 
 _PLASMA_TEST_DEFAULT = os.path.expanduser("~/Library/plasma/bin/plasmatest")
 
-# plasmatest の "pass <err1> <err2> <gflops>" 行から GFlops（3番目）を取り出す。
+# plasmatest dgeqrf の結果の行は "<Status> <Error> <Time> <Gflop/s> ..."。
+#   --test=y: "pass 4.12e-18 0.0142 101.15 ..."（検算に失敗すると Status が FAILED になり、取り出さない）
+#   --test=n: "-- -- 0.0142 101.15 ..."（検算しないので Status と Error は "--"）
+# どちらも GFlops は3番目のグループ。
 _PASS_RE = re.compile(r"pass\s+([-\d.eE]+)\s+([-\d.eE]+)\s+([\d.]+)")
+_NOTEST_RE = re.compile(r"(?m)^\s*--\s+(--)\s+([-\d.eE]+)\s+([\d.]+)")
 
 
 def resolve_exe(exe: Optional[str] = None) -> str:
     return exe or os.environ.get("PLASMA_TEST", _PLASMA_TEST_DEFAULT)
 
 
-def parse_gflops(stdout: str) -> Optional[float]:
-    match = _PASS_RE.search(stdout)
+def parse_gflops(stdout: str, test: bool = True) -> Optional[float]:
+    match = (_PASS_RE if test else _NOTEST_RE).search(stdout)
     return float(match.group(3)) if match else None
 
 
@@ -36,8 +40,11 @@ class TileQRBenchmark(Benchmark):
     tag = ""  # ファイル名にタグは付けない（既存ダッシュボードと互換）
     value_fields = ["GFlops"]
 
-    def __init__(self, exe: Optional[str] = None):
+    def __init__(self, exe: Optional[str] = None, test: bool = True):
         self.exe = resolve_exe(exe)
+        # test=False で plasmatest に --test=n を渡す（検算を省く。GFlops は分解だけの時間なので変わらない）。
+        # 既定は True（plasmatest の既定の --test=y。これまでの計測はすべてこちら）
+        self.test = test
 
     def make_env(self, threads: int) -> dict:
         # 従来 run_time_dgeqrf の挙動を保持: OMP_NUM_THREADS のみ設定
@@ -54,8 +61,10 @@ class TileQRBenchmark(Benchmark):
             f"--nb={nb}",
             f"--ib={ib}",
         ]
+        if not self.test:
+            command.append("--test=n")
         proc = run_process(command, env=env, timeout=timeout, wrapper=wrapper)
-        gflops = parse_gflops(proc.stdout) if proc.returncode == 0 else None
+        gflops = parse_gflops(proc.stdout, self.test) if proc.returncode == 0 else None
         ok = gflops is not None and gflops > 0
         # 欠測は 0.0 で記録する（旧 tileQR_bench との CSV 互換）。
         # 内部的には ok=False として欠測カウント・生ログ保存の対象になる。

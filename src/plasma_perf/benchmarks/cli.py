@@ -42,6 +42,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--n-it", type=int, default=SSRFB_N_IT_DEFAULT,
                         help=f"ssrfb 専用: NoFlush の反復回数 N_IT（既定 {SSRFB_N_IT_DEFAULT}）。"
                              "tileqr では無視される")
+    parser.add_argument("--test", choices=["y", "n"], default="y",
+                        help="tileqr 専用: plasmatest の --test（既定 y＝検算する。n で検算を省く。"
+                             "GFlops は分解だけの時間から出るので変わらない）。ssrfb では無視される")
     parser.add_argument("--nb-min", type=int, default=32)
     parser.add_argument("--nb-max", type=int, default=512)
     parser.add_argument("--ib-min", type=int, default=8)
@@ -78,7 +81,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.target == "ssrfb":
         bench = SSRFBBenchmark(exe=args.exe, n_it=args.n_it)
     else:
-        bench = TileQRBenchmark(exe=args.exe)
+        bench = TileQRBenchmark(exe=args.exe, test=(args.test == "y"))
 
     # 実行ファイルの存在チェック
     exe = os.path.expanduser(bench.exe)

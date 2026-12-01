@@ -171,6 +171,33 @@ class TestRunners(unittest.TestCase):
         self.assertFalse(res.ok)
         self.assertEqual(res.values["GFlops"], 0.0)
 
+    def test_tileqr_parse_test_y_and_n(self):
+        # --test=y は "pass <err> <time> <gflops>"、--test=n は "-- -- <time> <gflops>"
+        y = "  Status  Error  Time  Gflop/s\n    pass   4.12e-18     0.0142   101.1516            f    1024\n"
+        n = "  Status  Error  Time  Gflop/s\n      --         --     0.0142   101.1516            f    1024\n"
+        bad = "  FAILED   1.00e+00     0.0142   101.1516\n"
+        self.assertEqual(tileqr_runner.parse_gflops(y, True), 101.1516)
+        self.assertEqual(tileqr_runner.parse_gflops(n, False), 101.1516)
+        self.assertIsNone(tileqr_runner.parse_gflops(n, True))
+        self.assertIsNone(tileqr_runner.parse_gflops(bad, True))
+        self.assertIsNone(tileqr_runner.parse_gflops(bad, False))
+        self.assertIn("--test=n", self._tileqr_cmd(False))
+        self.assertNotIn("--test=n", self._tileqr_cmd(True))
+
+    def _tileqr_cmd(self, test):
+        seen = {}
+        orig = tileqr_runner.run_process
+        def fake(cmd, **k):
+            seen["cmd"] = cmd
+            return ProcResult(0, "", "")
+        tileqr_runner.run_process = fake
+        try:
+            TileQRBenchmark(exe="/bin/true", test=test).run_point(
+                64, 8, threads=1, size=256, env={}, timeout=None, wrapper=None)
+        finally:
+            tileqr_runner.run_process = orig
+        return seen["cmd"]
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,13 +6,18 @@
 #   使い方（リポジトリの直下で。tmux の中で）:
 #       bash scripts/hpc/epyc7543/campaigns/2026-12-02_bench-gomp/run_size.sh 1024 1
 #       bash scripts/hpc/epyc7543/campaigns/2026-12-02_bench-gomp/run_size.sh check   # 事前確認だけ（計測しない）
+#       bash scripts/hpc/epyc7543/campaigns/2026-12-02_bench-gomp/run_size.sh ab      # 検算あり・なしの GFlops の比べ（約 5 分）
+#
+#   検算（plasmatest の --test）：12-01 にユーザーが決めて、本番は --test=n（検算なし）。検算は分解の後に
+#       行われ、GFlops は分解だけの時間から出るので値は変わらないはず。それを `ab` で先に確かめる。
+#       代わりに、各 size・反復の最初に2点だけ --test=y で流し、pass かを確かめる（FAILED なら止める）。
 #
 #   格子（過去の epyc_s1_smt-off と同じ。tileQR_data の spec/plan.yaml）:
 #       p = 32、nb 32〜512、ib 8〜nb/2。刻みは nb も ib も size ≤ 4096 で 4、それより大きいと 8
 #       1 size・1反復の点の数：size ≤ 4096 は 3963、8192・16384 は 1022
 #   測り方は scripts/hpc/lib/tileqr_sweep.sh と同じ：common.sh の関数で numactl（--cpunodebind・--membind）、
 #       OMP_PLACES=cores・OMP_PROC_BIND=close、`python -m plasma_perf bench tileqr --trials 1`
-#       （plasmatest dgeqrf、--test は既定の y。GFlops は分解だけの時間から出る）。
+#       （plasmatest dgeqrf。--test=n で検算を省く。GFlops は分解だけの時間から出る）。
 #       違いは nb を1つずつ呼ぶこと（再開と、nb ごとの他ユーザーの確認のため）だけ。
 #
 #   結果: results/bench-gomp/
@@ -25,7 +30,7 @@
 #         正規の結果（epyc_s1_smt-off_gomp/ の CSV）は、全 nb がそろって行数が合ったときに mv で一度に置く。
 #
 #   上書きできる変数（devbox での試しなど。既定から変えると結果は results/bench-gomp_trial/ に入る）:
-#       P（32）、NB_MIN（32）、NB_MAX（512）、STEP（size で 4 か 8）
+#       P（32）、NB_MIN（32）、NB_MAX（512）、STEP（size で 4 か 8）、TEST（n。y にすると試し扱い）
 #       CPU_LIMIT（100。他ユーザーの合計 % がこれを超えたら待つ）、WAIT_MAX（120。1つの nb の前に待つ上限・分。超えたら止める）
 #       OUT_ROOT（結果の置き場所）
 # =============================================================================
@@ -38,8 +43,8 @@ NODE_TAG=epyc-gomp                    # ファイル名の先頭（tileQR_data �
 IB_MIN=8
 
 MODE=run
-if [ "${1:-}" = check ]; then
-    MODE=check
+if [ "${1:-}" = check ] || [ "${1:-}" = ab ]; then
+    MODE=$1
     SIZE=1024; REP=0
 else
     SIZE=${1:?"使い方: run_size.sh SIZE REP（例 run_size.sh 1024 1）／ run_size.sh check"}
@@ -50,13 +55,15 @@ fi
 if [ "${SIZE}" -le 4096 ]; then STEP_DEF=4; else STEP_DEF=8; fi
 P=${P:-32}; NB_MIN=${NB_MIN:-32}; NB_MAX=${NB_MAX:-512}; STEP=${STEP:-${STEP_DEF}}
 CPU_LIMIT=${CPU_LIMIT:-100}; WAIT_MAX=${WAIT_MAX:-120}
+TEST=${TEST:-n}
+[ "${TEST}" = n ] || [ "${TEST}" = y ] || { echo "[ERROR] TEST は n か y"; exit 1; }
 
 TRIAL=0
-[ "${P}" = 32 ] && [ "${NB_MIN}" = 32 ] && [ "${NB_MAX}" = 512 ] && [ "${STEP}" = "${STEP_DEF}" ] || TRIAL=1
+[ "${P}" = 32 ] && [ "${NB_MIN}" = 32 ] && [ "${NB_MAX}" = 512 ] && [ "${STEP}" = "${STEP_DEF}" ] && [ "${TEST}" = n ] || TRIAL=1
 case " 1024 2048 4096 8192 16384 " in *" ${SIZE} "*) ;; *) TRIAL=1 ;; esac
 if [ "${TRIAL}" = 1 ]; then
     OUT_ROOT=${OUT_ROOT:-${PB}/results/bench-gomp_trial}
-    echo "[note] 本番と違う条件（P=${P} SIZE=${SIZE} NB=${NB_MIN}-${NB_MAX} STEP=${STEP}）。結果は ${OUT_ROOT}"
+    echo "[note] 本番と違う条件（P=${P} SIZE=${SIZE} NB=${NB_MIN}-${NB_MAX} STEP=${STEP} TEST=${TEST}）。結果は ${OUT_ROOT}"
 else
     OUT_ROOT=${OUT_ROOT:-${PB}/results/bench-gomp}
 fi
@@ -128,12 +135,70 @@ if [ "${MODE}" = check ]; then
     exit 0
 fi
 
+# --- 検算あり・なしの比べ（ab）---------------------------------------------------------
+#   size 1024、nb 64・128・192・256、ib 8〜nb/2（刻み 8）の 40 点を、--test=y と --test=n で交互に 3 巡。
+#   巡ごとに順番を入れ替える（y→n、n→y、y→n）。比べるのは同じ (nb, ib) の GFlops。
+if [ "${MODE}" = ab ]; then
+    D="${OUT_ROOT}/ab_$(date +%Y%m%d_%H%M%S)"
+    mkdir -p "${D}"
+    exec > >(tee -a "${D}/log.txt") 2>&1
+    hpc_meta > "${D}/meta.txt"
+    echo "plasmatest md5: $(md5sum "$(readlink -f "${PLASMA_TEST}")" | cut -d' ' -f1)" >> "${D}/meta.txt"
+    hpc_check_affinity "${P}" close "${D}/affinity.txt"
+    for round in 1 2 3; do
+        if [ "${round}" = 2 ]; then order="n y"; else order="y n"; fi
+        for nb in 64 128 192 256; do
+            for t in ${order}; do
+                wait_o=$(other_cpu); o=${wait_o%% *}
+                [ "${o}" -le "${CPU_LIMIT}" ] || { echo "[STOP] 他のユーザーの CPU が ${wait_o}%。空いてから流し直す"; exit 3; }
+                numactl "${NUMACTL_ARGS[@]}" \
+                    "${PY}" -m plasma_perf bench tileqr \
+                        --size 1024 --threads "${P}" --test "${t}" \
+                        --nb-min "${nb}" --nb-max "${nb}" --ib-min 8 --step 8 \
+                        --trials 1 --output "${D}/r${round}_nb${nb}_test${t}.csv" >> "${D}/points.log" 2>&1 \
+                    || { echo "[ERROR] round ${round} nb ${nb} test=${t} で失敗。止める（${D}/points.log）"; exit 1; }
+                echo "$(date '+%T') round ${round} nb ${nb} test=${t} other=${o}%"
+            done
+        done
+    done
+    python3 -I - "${D}" <<'PYEOF' | tee "${D}/summary.txt"
+import csv, glob, os, re, statistics as st, sys
+d = sys.argv[1]
+g = {}
+for f in glob.glob(os.path.join(d, "r*_nb*_test*.csv")):
+    m = re.search(r"r(\d)_nb(\d+)_test([yn])", f)
+    for row in csv.DictReader(open(f)):
+        g.setdefault((int(row["nb"]), int(row["ib"])), {}).setdefault(m.group(3), []).append(float(row["GFlops"]))
+out = open(os.path.join(d, "ab.csv"), "w")
+out.write("nb,ib,median_y,median_n,ratio_n_over_y\n")
+ratios, zeros, bynb = [], 0, {}
+for (nb, ib), v in sorted(g.items()):
+    zeros += sum(x <= 0 for x in v.get("y", []) + v.get("n", []))
+    if len(v.get("y", [])) < 3 or len(v.get("n", [])) < 3:
+        print(f"[NG] nb {nb} ib {ib}: 3 巡そろっていない"); continue
+    my, mn = st.median(v["y"]), st.median(v["n"])
+    r = mn / my if my > 0 else float("nan")
+    ratios.append(r); bynb.setdefault(nb, []).append(r)
+    out.write(f"{nb},{ib},{my:.4f},{mn:.4f},{r:.4f}\n")
+print(f"点の数 {len(ratios)}（期待 40）、欠測 {zeros}（期待 0）")
+for nb, rs in sorted(bynb.items()):
+    print(f"nb {nb}: 検算なし／あり の中央値 {st.median(rs):.3f}（{min(rs):.3f}〜{max(rs):.3f}、{len(rs)} 点）")
+m = st.median(ratios) if ratios else float("nan")
+print(f"全体: 検算なし／あり の中央値 {m:.3f}")
+ok = len(ratios) == 40 and zeros == 0 and abs(m - 1) <= 0.02
+print("[判定] " + ("OK（中央値の差が 2% 以内）。本番を検算なしで流してよい" if ok
+      else "要確認（中央値の差が 2% を超えた、または点が欠けた）。本番を流さずユーザーに伝える"))
+PYEOF
+    echo "[完了] ${D}/summary.txt"
+    exit 0
+fi
+
 # --- 準備（初回）・再開 ------------------------------------------------------------
 mkdir -p "${WORK}" "${DONE_DIR}"
 LOG="${WORK}/run.log"
 exec > >(tee -a "${LOG}") 2>&1
 MD5=$(md5sum "$(readlink -f "${PLASMA_TEST}")" | cut -d' ' -f1)
-COND="P=${P} SIZE=${SIZE} REP=${REP} NB=${NB_MIN}-${NB_MAX} STEP=${STEP} IB_MIN=${IB_MIN} test=y(既定) trials=1"
+COND="P=${P} SIZE=${SIZE} REP=${REP} NB=${NB_MIN}-${NB_MAX} STEP=${STEP} IB_MIN=${IB_MIN} test=${TEST} trials=1"
 
 if [ ! -f "${WORK}/stamp.txt" ]; then
     date +%Y%m%d_%H%M%S > "${WORK}/stamp.txt"
@@ -187,6 +252,24 @@ wait_for_cpu() {
 }
 
 wait_for_cpu "${NB_MIN}"
+
+# 検算の代わりの確かめ（初回だけ）：この size で2点を --test=y で流し、pass かを見る。GFlops は使わない
+if [ ! -f "${WORK}/test_check.txt" ]; then
+    for nbib in "128 32" "256 64"; do
+        set -- ${nbib}
+        line=$(numactl "${NUMACTL_ARGS[@]}" env OMP_NUM_THREADS="${P}" "${PLASMA_TEST}" dgeqrf \
+                   --dim="${SIZE}x${SIZE}" --nb="$1" --ib="$2" --test=y 2>&1 | grep -E '^ +(pass|FAILED) ' || true)
+        echo "nb=$1 ib=$2: ${line:-（結果の行なし）}" >> "${WORK}/test_check.txt.tmp"
+        case "${line}" in
+            *pass*) ;;
+            *) cat "${WORK}/test_check.txt.tmp"
+               echo "[ERROR] 検算（--test=y）が pass にならない（nb $1 ib $2）。ビルドを疑う。止めてユーザーに伝える"; exit 1 ;;
+        esac
+    done
+    mv "${WORK}/test_check.txt.tmp" "${WORK}/test_check.txt"
+    { echo; echo "# === 検算の確かめ（--test=y、2点）==="; cat "${WORK}/test_check.txt"; } >> "${WORK}/meta.txt"
+    echo "[ok] 検算の確かめ: $(grep -c pass "${WORK}/test_check.txt") 点 pass"
+fi
 hpc_snapshot "開始" >> "${WORK}/meta.txt"
 hpc_check_cores "${P}" | tee -a "${WORK}/meta.txt"
 hpc_check_affinity "${P}" close "${AFF}"
@@ -219,7 +302,7 @@ for nb in $(seq "${NB_MIN}" "${STEP}" "${NB_MAX}"); do
         "${PY}" -m plasma_perf bench tileqr \
             --size "${SIZE}" --threads "${P}" \
             --nb-min "${nb}" --nb-max "${nb}" --ib-min "${IB_MIN}" --step "${STEP}" \
-            --trials 1 --output "${part}" > "${WORK}/.nb.out" 2>&1 || rc=$?
+            --test "${TEST}" --trials 1 --output "${part}" > "${WORK}/.nb.out" 2>&1 || rc=$?
     sec=$(awk -v a="${e0}" -v b="${EPOCHREALTIME}" 'BEGIN {printf "%.1f", b - a}')
     cat "${WORK}/.nb.out" >> "${WORK}/points.log"
     if [ "${rc}" -ne 0 ]; then
@@ -262,6 +345,7 @@ cp "${WORK}/meta.txt" "${B}_meta.txt"
 cp "${WORK}/affinity.txt" "${B}_affinity.txt"
 cp "${WORK}/clock.txt" "${B}_clock.txt"
 cp "${WORK}/nb_times.csv" "${B}_nbtimes.txt"
+cp "${WORK}/test_check.txt" "${B}_testcheck.txt"
 [ -f "${WORK}/waits.txt" ] && cp "${WORK}/waits.txt" "${B}_waits.txt"
 mv "${TMP}" "${DONE_DIR}/${NAME}"
 echo "${NAME}" > "${WORK}/final_name.txt"
