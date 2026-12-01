@@ -9,7 +9,7 @@
 - 格子（tileQR_data の `spec/plan.yaml`、過去と同じ）：p = 32、size 1024・2048・4096・8192・16384、nb 32〜512、ib 8〜nb/2。刻みは nb も ib も size ≤ 4096 で 4、それより大きいと 8。**1 size・1 反復の点の数は size ≤ 4096 で 3963、8192・16384 で 1022**
 - 測り方は `scripts/hpc/lib/tileqr_sweep.sh`（不老・弐・AOBA で使ったもの）と同じ：`common.sh` の関数で numactl（`--cpunodebind`・`--membind`）と `OMP_PLACES=cores OMP_PROC_BIND=close`、`python -m plasma_perf bench tileqr --trials 1`（`plasmatest dgeqrf`。GFlops は分解だけの時間から出る）。違いは nb を1つずつ呼ぶことと、検算をしないこと
 - **【12-02 に変更】検算ありに戻した（`--test=y`、ユーザーが決めた）。** 3.2b の確かめで、検算なしは size 1024 の nb 96〜160 で約 14% 遅く、size 2048 では約 6% 速かった（向きが size で逆）。過去・ほかの機種と同じ検算ありにそろえる。以下の段落は 12-01 の判断の記録（もう使わない）：検算（`--test`）は外す（12-01 にユーザーが決めた）。 過去は既定の `--test=y` で、時間の約 75% が検算だった。検算は分解の後に行われ、GFlops は分解の時間だけから出るので、値は変わらないはず。それを最初に `run_size.sh ab` で確かめる（3.2）。代わりに、各 size・反復の最初に2点だけ `--test=y` で流して pass かを見る（スクリプトが行う。FAILED なら止まる）
-- 過去の EPYC のデータとの違い：OpenMP が libiomp5 → libgomp、スレッド固定（過去は固定なしだったと思われる）。この2つは意図したもの
+- 過去の EPYC のデータとの違い：OpenMP が libiomp5 → libgomp（意図したもの）。**スレッドの固定は、12-02 に「固定なし」に変えた**（3.2c の比べで、固定ありは同じ点の回の変動 CV 7.0%、固定なし 3.2%。平均の GFlops と最適な nb は同じ。過去の EPYC・ほかの機種と同じ固定なし）。numactl（`--cpunodebind=0 --membind=0`）は残す（NUMA ノードが 1 つなので実質なし）
 
 ## 2. 守ること
 
@@ -43,7 +43,7 @@ bash $S/run_size.sh check
 |---|---|---|
 | `[ok] plasmatest は gomp` | 出る（libplasma は `~/Library/plasma/lib`、libopenblas は `~/Library/openblas/lib`、libgomp、libiomp5・MKL・`/usr/local/lib` なし） | `[ERROR]` なら止める |
 | `other_users_cpu_pct` | 100 以下 | 待つか、ユーザーに伝える |
-| `bound: 32 cores` と `affinity … threads=32, 異なるコア集合=32` | そのとおり | 止める |
+| `bound: 32 cores` と `affinity (bind=none): threads=32`（固定なしなので「異なるコア集合」は 1、各スレッドが 0〜31 に動ける） | そのとおり | 止める |
 | `SMT active: 0` | 0 | 1 なら止める（スクリプトも止まる） |
 | `~/Library/plasma/README.txt` | 548e0bd を GCC（libgomp）で作った、とある | 止める |
 
@@ -72,7 +72,22 @@ bash $S/status.sh
 
 はじめに `[ok] 検算の確かめ: 2 点 pass` が出て、最後に `[完了] size 1024 r1: …（3963 点、欠測 0、… 秒、待ち 0 分）` が出ればよい。`status.sh` が「済みの分: 実時間 / 見積もり → 倍率」と、倍率で直した size ごとの1反復の時間を出す。**以降の予定はこの直した時間で立てる**（2048・4096 が終わるたびに `status.sh` で倍率を見直す）。倍率が 0.5 未満か 2 を超えたら、ユーザーに伝えてから先に進む。
 
-### 3.0 【12-02・最初にこれ】検算なしの結果を移す（消さない）
+### 3.0b 【12-02・2 回目・最初にこれ】固定ありの結果を移す（消さない）
+
+3.2c（bindab）の結果で、スレッドを固定しないことにした。固定ありで測った分（検算ありの size 1024 の 5 本、size 2048 の r1、bindab）を移し、size 1024 から固定なしで流し直す。
+
+```bash
+# いま run_size.sh が動いていないこと（bash $S/status.sh の「いま流れているもの: なし」）を確かめてから
+git pull --ff-only                                         # 固定なしにした版
+mv results/bench-gomp results/bench-gomp_bindclose_20261202   # 消さずに名前を変えるだけ
+bash $S/run_size.sh check                                  # affinity (bind=none) を確かめる
+for r in 1 2 3 4 5; do bash $S/run_size.sh 1024 $r || break; done
+bash $S/status.sh
+```
+
+移さずに流すと、スクリプトが「別の条件（…）の結果」と言って止まる。**size 1024 の 5 本が終わったら止めて伝える**（size ごとに区切るのは同じ）。3.2・3.2b・3.2c は済んだので流さない。
+
+### 3.0 【12-02 済み】検算なしの結果を移す（消さない）
 
 ```bash
 git pull --ff-only                                   # 検算ありに戻した版
@@ -158,7 +173,7 @@ bash $S/status.sh
 | 6 | 各 `_nbtimes.txt` の `other_cpu_pct` | どれも 100 以下 |
 | 7 | 各 `_meta.txt` の `other_users_cpu_pct_end`、`再開` の行の数 | 書き写す |
 | 8 | `_clock.txt` | 値が並んでいる（解釈しない） |
-| 9 | `_affinity.txt` | `AFFINITY level=1` が 32 行、コアがすべて違う |
+| 9 | `_affinity.txt` | `AFFINITY level=1` が 32 行、どれも `cpus=0-31`（固定なし） |
 | 10 | `_testcheck.txt` | 2 行とも `pass` |
 
 ## 5. ユーザーに伝えること・持ち帰るもの

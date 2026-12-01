@@ -17,7 +17,7 @@
 #       p = 32、nb 32〜512、ib 8〜nb/2。刻みは nb も ib も size ≤ 4096 で 4、それより大きいと 8
 #       1 size・1反復の点の数：size ≤ 4096 は 3963、8192・16384 は 1022
 #   測り方は scripts/hpc/lib/tileqr_sweep.sh と同じ：common.sh の関数で numactl（--cpunodebind・--membind）、
-#       OMP_PLACES=cores・OMP_PROC_BIND=close、`python -m plasma_perf bench tileqr --trials 1`
+#       12-02 から OMP_PLACES・OMP_PROC_BIND は付けない（固定なし。BIND=close で前の固定あり）、`python -m plasma_perf bench tileqr --trials 1`
 #       （plasmatest dgeqrf、--test=y。GFlops は分解だけの時間から出る）。
 #       違いは nb を1つずつ呼ぶこと（再開と、nb ごとの他ユーザーの確認のため）だけ。
 #
@@ -56,15 +56,17 @@ fi
 if [ "${SIZE}" -le 4096 ]; then STEP_DEF=4; else STEP_DEF=8; fi
 P=${P:-32}; NB_MIN=${NB_MIN:-32}; NB_MAX=${NB_MAX:-512}; STEP=${STEP:-${STEP_DEF}}
 CPU_LIMIT=${CPU_LIMIT:-100}; WAIT_MAX=${WAIT_MAX:-120}
+BIND=${BIND:-none}   # 12-02 に固定なしへ変えた（bindab：固定ありは同じ点の回の CV 7.0%、固定なし 3.2%。平均・最適 nb は同じ）
+[ "${BIND}" = none ] || [ "${BIND}" = close ] || { echo "[ERROR] BIND は none か close"; exit 1; }
 TEST=${TEST:-y}   # 12-02 に検算ありへ戻した（検算なしは size 1024 で −14%、2048 で +6% と GFlops が変わった）
 [ "${TEST}" = n ] || [ "${TEST}" = y ] || { echo "[ERROR] TEST は n か y"; exit 1; }
 
 TRIAL=0
-[ "${P}" = 32 ] && [ "${NB_MIN}" = 32 ] && [ "${NB_MAX}" = 512 ] && [ "${STEP}" = "${STEP_DEF}" ] && [ "${TEST}" = y ] || TRIAL=1
+[ "${P}" = 32 ] && [ "${NB_MIN}" = 32 ] && [ "${NB_MAX}" = 512 ] && [ "${STEP}" = "${STEP_DEF}" ] && [ "${TEST}" = y ] && [ "${BIND}" = none ] || TRIAL=1
 case " 1024 2048 4096 8192 16384 " in *" ${SIZE} "*) ;; *) TRIAL=1 ;; esac
 if [ "${TRIAL}" = 1 ]; then
     OUT_ROOT=${OUT_ROOT:-${PB}/results/bench-gomp_trial}
-    echo "[note] 本番と違う条件（P=${P} SIZE=${SIZE} NB=${NB_MIN}-${NB_MAX} STEP=${STEP} TEST=${TEST}）。結果は ${OUT_ROOT}"
+    echo "[note] 本番と違う条件（P=${P} SIZE=${SIZE} NB=${NB_MIN}-${NB_MAX} STEP=${STEP} TEST=${TEST} BIND=${BIND}）。結果は ${OUT_ROOT}"
 else
     OUT_ROOT=${OUT_ROOT:-${PB}/results/bench-gomp}
 fi
@@ -73,8 +75,8 @@ WORK="${OUT_ROOT}/work/size${SIZE}_r${REP}"
 mkdir -p "${OUT_ROOT}"
 
 # --- 前の条件（検算なし）の結果が残っていたら止める（12-02）--------------------------
-if [ "${MODE}" = run ] && [ -f "${WORK}/cond.txt" ] && ! grep -q "test=${TEST} " "${WORK}/cond.txt"; then
-    echo "[ERROR] ${WORK} は別の条件（$(grep -o 'test=[yn]' "${WORK}/cond.txt")）の結果。TASK.md 3.0 のとおり results/bench-gomp を移してから流す"
+if [ "${MODE}" = run ] && [ -f "${WORK}/cond.txt" ] && { ! grep -q "test=${TEST} " "${WORK}/cond.txt" || ! grep -q "bind=${BIND} " "${WORK}/cond.txt"; }; then
+    echo "[ERROR] ${WORK} は別の条件（$(cat "${WORK}/cond.txt")）の結果。TASK.md 3.0b のとおり results/bench-gomp を移してから流す"
     exit 1
 fi
 
@@ -120,8 +122,8 @@ if [ "${SMT_TAG}" != smt-off ]; then
 fi
 
 hpc_select_nodes "${P}"
-hpc_set_cond close bind
-TAG=$(hpc_cond_tag close bind)
+hpc_set_cond "${BIND}" bind
+TAG=$(hpc_cond_tag "${BIND}" bind)
 
 # --- 事前確認だけ（check）--------------------------------------------------------
 if [ "${MODE}" = check ]; then
@@ -132,7 +134,7 @@ if [ "${MODE}" = check ]; then
         echo; echo "# === 確認 ==="
         echo "other_users_cpu_pct=$(other_cpu)（合計 %、いちばん使っているユーザー）"
         hpc_check_cores "${P}"
-        hpc_check_affinity "${P}" close "${D}/affinity.txt"
+        hpc_check_affinity "${P}" "${BIND}" "${D}/affinity.txt"
         echo "plasmatest md5: $(md5sum "$(readlink -f "${PLASMA_TEST}")" | cut -d' ' -f1)"
         cat "${HOME}/Library/plasma/README.txt" 2>/dev/null || echo "(~/Library/plasma/README.txt なし)"
         df -h "${PB}" | tail -1
@@ -285,7 +287,7 @@ mkdir -p "${WORK}" "${DONE_DIR}"
 LOG="${WORK}/run.log"
 exec > >(tee -a "${LOG}") 2>&1
 MD5=$(md5sum "$(readlink -f "${PLASMA_TEST}")" | cut -d' ' -f1)
-COND="P=${P} SIZE=${SIZE} REP=${REP} NB=${NB_MIN}-${NB_MAX} STEP=${STEP} IB_MIN=${IB_MIN} test=${TEST} trials=1"
+COND="P=${P} SIZE=${SIZE} REP=${REP} NB=${NB_MIN}-${NB_MAX} STEP=${STEP} IB_MIN=${IB_MIN} test=${TEST} bind=${BIND} trials=1"
 
 if [ ! -f "${WORK}/stamp.txt" ]; then
     date +%Y%m%d_%H%M%S > "${WORK}/stamp.txt"
@@ -359,7 +361,7 @@ if [ ! -f "${WORK}/test_check.txt" ]; then
 fi
 hpc_snapshot "開始" >> "${WORK}/meta.txt"
 hpc_check_cores "${P}" | tee -a "${WORK}/meta.txt"
-hpc_check_affinity "${P}" close "${AFF}"
+hpc_check_affinity "${P}" "${BIND}" "${AFF}"
 
 # クロック（60 秒ごと。全 CPU の平均・最小・最大 MHz）
 mhz_now() { awk '/^cpu MHz/ {s += $4; n++; if (!mn || $4 < mn) mn = $4; if ($4 > mx) mx = $4}
