@@ -292,7 +292,9 @@ hpc_check_affinity "${P}" close "${AFF}"
 mhz_now() { awk '/^cpu MHz/ {s += $4; n++; if (!mn || $4 < mn) mn = $4; if ($4 > mx) mx = $4}
                  END {if (n) printf "%.0f %.0f %.0f", s / n, mn, mx}' /proc/cpuinfo; }
 [ -f "${WORK}/clock.txt" ] || echo "# 時刻 平均MHz 最小 最大（全 CPU、60 秒ごと）" > "${WORK}/clock.txt"
-( while :; do echo "$(date '+%F %T') $(mhz_now)"; sleep 60; done ) >> "${WORK}/clock.txt" &
+# fd 9（.lock）を閉じてから回す。閉じないと、本体が終わったあとも sleep がロックを最大 60 秒持ち、
+# 続けて流した次の run_size.sh が「別の run_size.sh が動いている」で止まる（12-02 に EPYC で起きた）
+( exec 9>&-; while :; do echo "$(date '+%F %T') $(mhz_now)"; sleep 60; done ) >> "${WORK}/clock.txt" &
 SAMPLER=$!
 trap 'kill ${SAMPLER} 2>/dev/null || true' EXIT
 
