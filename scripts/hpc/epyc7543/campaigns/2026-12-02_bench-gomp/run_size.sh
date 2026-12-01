@@ -30,7 +30,7 @@
 #         正規の結果（epyc_s1_smt-off_gomp/ の CSV）は、全 nb がそろって行数が合ったときに mv で一度に置く。
 #
 #   上書きできる変数（devbox での試しなど。既定から変えると結果は results/bench-gomp_trial/ に入る）:
-#       P（32）、NB_MIN（32）、NB_MAX（512）、STEP（size で 4 か 8）、TEST（n。y にすると試し扱い）
+#       P（32）、NB_MIN（32）、NB_MAX（512）、STEP（size で 4 か 8）、TEST（y。n にすると試し扱い）
 #       CPU_LIMIT（100。他ユーザーの合計 % がこれを超えたら待つ）、WAIT_MAX（120。1つの nb の前に待つ上限・分。超えたら止める）
 #       OUT_ROOT（結果の置き場所）
 # =============================================================================
@@ -55,11 +55,11 @@ fi
 if [ "${SIZE}" -le 4096 ]; then STEP_DEF=4; else STEP_DEF=8; fi
 P=${P:-32}; NB_MIN=${NB_MIN:-32}; NB_MAX=${NB_MAX:-512}; STEP=${STEP:-${STEP_DEF}}
 CPU_LIMIT=${CPU_LIMIT:-100}; WAIT_MAX=${WAIT_MAX:-120}
-TEST=${TEST:-n}
+TEST=${TEST:-y}   # 12-02 に検算ありへ戻した（検算なしは size 1024 で −14%、2048 で +6% と GFlops が変わった）
 [ "${TEST}" = n ] || [ "${TEST}" = y ] || { echo "[ERROR] TEST は n か y"; exit 1; }
 
 TRIAL=0
-[ "${P}" = 32 ] && [ "${NB_MIN}" = 32 ] && [ "${NB_MAX}" = 512 ] && [ "${STEP}" = "${STEP_DEF}" ] && [ "${TEST}" = n ] || TRIAL=1
+[ "${P}" = 32 ] && [ "${NB_MIN}" = 32 ] && [ "${NB_MAX}" = 512 ] && [ "${STEP}" = "${STEP_DEF}" ] && [ "${TEST}" = y ] || TRIAL=1
 case " 1024 2048 4096 8192 16384 " in *" ${SIZE} "*) ;; *) TRIAL=1 ;; esac
 if [ "${TRIAL}" = 1 ]; then
     OUT_ROOT=${OUT_ROOT:-${PB}/results/bench-gomp_trial}
@@ -70,6 +70,12 @@ fi
 DONE_DIR="${OUT_ROOT}/${CONFIG_NAME}"
 WORK="${OUT_ROOT}/work/size${SIZE}_r${REP}"
 mkdir -p "${OUT_ROOT}"
+
+# --- 前の条件（検算なし）の結果が残っていたら止める（12-02）--------------------------
+if [ "${MODE}" = run ] && [ -f "${WORK}/cond.txt" ] && ! grep -q "test=${TEST} " "${WORK}/cond.txt"; then
+    echo "[ERROR] ${WORK} は別の条件（$(grep -o 'test=[yn]' "${WORK}/cond.txt")）の結果。TASK.md 3.0 のとおり results/bench-gomp を移してから流す"
+    exit 1
+fi
 
 # --- すでに終わっていれば何もしない ---------------------------------------------
 if [ "${MODE}" = run ] && [ -f "${WORK}/final_name.txt" ] && [ -f "${DONE_DIR}/$(cat "${WORK}/final_name.txt")" ]; then
