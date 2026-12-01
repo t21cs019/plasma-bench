@@ -44,7 +44,7 @@ NODE_TAG=epyc-gomp                    # ファイル名の先頭（tileQR_data �
 IB_MIN=8
 
 MODE=run
-if [ "${1:-}" = check ] || [ "${1:-}" = ab ]; then
+if [ "${1:-}" = check ] || [ "${1:-}" = ab ] || [ "${1:-}" = bindab ]; then
     MODE=$1
     SIZE=1024; REP=0
 else
@@ -202,6 +202,79 @@ print(f"全体: 検算なし／あり の中央値 {m:.3f}")
 ok = len(ratios) == expect and zeros == 0 and abs(m - 1) <= 0.02
 print("[判定] " + ("OK（中央値の差が 2% 以内）。本番を検算なしで流してよい" if ok
       else "要確認（中央値の差が 2% を超えた、または点が欠けた）。本番を流さずユーザーに伝える"))
+PYEOF
+    echo "[完了] ${D}/summary.txt"
+    exit 0
+fi
+
+# --- スレッドの固定あり・なしの比べ（bindab。12-02 追加）--------------------------------
+#   gomp・固定ありで 5 回のばらつきが大きい（size 1024 の CV 3.6〜9.4%、過去の libiomp5・固定なしは 0.4〜1.0%）。
+#   固定（OMP_PLACES=cores OMP_PROC_BIND=close）の有無だけを変え、同じ点を交互に流して比べる。
+#   numactl（--cpunodebind・--membind）は両方とも同じ（EPYC 7543 は NUMA ノード 1 つなので実質なし）。検算あり。
+#   変えられる：BA_SIZE（1024）、BA_NBS（"64 80 96 112 128 192 256"）、BA_ROUNDS（10）。ib は 8〜nb/2 の 8 刻み
+if [ "${MODE}" = bindab ]; then
+    BA_SIZE=${BA_SIZE:-1024}; BA_NBS=${BA_NBS:-"64 80 96 112 128 192 256"}; BA_ROUNDS=${BA_ROUNDS:-10}
+    D="${OUT_ROOT}/bindab_s${BA_SIZE}_$(date +%Y%m%d_%H%M%S)"
+    mkdir -p "${D}"
+    exec > >(tee -a "${D}/log.txt") 2>&1
+    hpc_meta > "${D}/meta.txt"
+    echo "BA_SIZE=${BA_SIZE} BA_NBS=${BA_NBS} BA_ROUNDS=${BA_ROUNDS} test=y numactl ${NUMACTL_ARGS[*]}" | tee -a "${D}/meta.txt"
+    for c in close none; do
+        hpc_set_cond "${c}" bind
+        hpc_check_affinity "${P}" "${c}" "${D}/affinity_${c}.txt"
+        echo "${c}: OMP_PLACES=${OMP_PLACES:-（なし）} OMP_PROC_BIND=${OMP_PROC_BIND:-（なし）}" | tee -a "${D}/meta.txt"
+    done
+    for round in $(seq 1 "${BA_ROUNDS}"); do
+        if [ $((round % 2)) = 0 ]; then order="none close"; else order="close none"; fi
+        for nb in ${BA_NBS}; do
+            for c in ${order}; do
+                wait_o=$(other_cpu); o=${wait_o%% *}
+                [ "${o}" -le "${CPU_LIMIT}" ] || { echo "[STOP] 他のユーザーの CPU が ${wait_o}%。空いてから流し直す"; exit 3; }
+                hpc_set_cond "${c}" bind
+                numactl "${NUMACTL_ARGS[@]}" \
+                    "${PY}" -m plasma_perf bench tileqr \
+                        --size "${BA_SIZE}" --threads "${P}" --test y \
+                        --nb-min "${nb}" --nb-max "${nb}" --ib-min 8 --step 8 \
+                        --trials 1 --output "${D}/r${round}_nb${nb}_${c}.csv" >> "${D}/points.log" 2>&1 \
+                    || { echo "[ERROR] round ${round} nb ${nb} ${c} で失敗。止める（${D}/points.log）"; exit 1; }
+                echo "$(date '+%T') round ${round} nb ${nb} bind=${c} other=${o}%"
+            done
+        done
+    done
+    python3 -I - "${D}" "${BA_SIZE}" <<'PYEOF' | tee "${D}/summary.txt"
+import csv, glob, os, re, statistics as st, sys
+d, size = sys.argv[1], int(sys.argv[2])
+fl = 4 / 3 * size**3 + 2 * size**2 + 14 / 3 * size
+g = {}
+for f in glob.glob(os.path.join(d, "r*_nb*_*.csv")):
+    m = re.search(r"r(\d+)_nb(\d+)_(close|none)\.csv$", f)
+    for row in csv.DictReader(open(f)):
+        g.setdefault((m.group(3), int(row["nb"]), int(row["ib"])), []).append((int(m.group(1)), float(row["GFlops"])))
+out = open(os.path.join(d, "bindab.csv"), "w")
+out.write("bind,nb,ib,n,mean_gflops,max_gflops,cv,frac_slow10\n")
+res = {}
+for (c, nb, ib), v in sorted(g.items()):
+    x = [gf for _, gf in v]
+    t = [fl / gf / 1e9 for gf in x if gf > 0]
+    tmin = min(t)
+    cv = st.pstdev(x) / st.mean(x)
+    slow = sum(tt > 1.10 * tmin for tt in t) / len(t)
+    res[(c, nb, ib)] = (st.mean(x), max(x), cv, slow)
+    out.write(f"{c},{nb},{ib},{len(x)},{st.mean(x):.4f},{max(x):.4f},{cv:.4f},{slow:.3f}\n")
+print("条件ごと（全点の中央値）：同じ点の回の変動 CV、各点の最短より 10% 超遅い回の割合")
+for c in ("close", "none"):
+    ks = [k for k in res if k[0] == c]
+    print(f"  {c:5s}: 点 {len(ks)}、CV 中央値 {st.median(res[k][2] for k in ks):.3f}、10% 超遅い {st.median(res[k][3] for k in ks):.1%}（平均 {st.mean(res[k][3] for k in ks):.1%}）")
+print("nb ごと：平均の GFlops の比 none/close（各 nb で ib 最大）、CV 中央値 close / none")
+for nb in sorted({k[1] for k in res}):
+    bc = max(res[k][0] for k in res if k[0] == "close" and k[1] == nb)
+    bn = max(res[k][0] for k in res if k[0] == "none" and k[1] == nb)
+    cc = st.median(res[k][2] for k in res if k[0] == "close" and k[1] == nb)
+    cn = st.median(res[k][2] for k in res if k[0] == "none" and k[1] == nb)
+    print(f"  nb {nb:3d}: close {bc:7.1f}  none {bn:7.1f}  比 {bn / bc:.3f}   CV {cc:.3f} / {cn:.3f}")
+for c in ("close", "none"):
+    best = max(((nb, max(res[k][0] for k in res if k[0] == c and k[1] == nb)) for nb in {k[1] for k in res}), key=lambda z: z[1])
+    print(f"最適（この nb の中、平均）{c}: nb {best[0]}、{best[1]:.1f} GFlops")
 PYEOF
     echo "[完了] ${D}/summary.txt"
     exit 0
