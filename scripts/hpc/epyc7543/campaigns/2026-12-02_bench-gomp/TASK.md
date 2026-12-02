@@ -13,7 +13,7 @@
 
 ## 2. 守ること
 
-- **共用機。** スクリプトが nb ごとに他ユーザー（root を含む）の CPU 使用率を確かめ、合計が 100% を超えていれば 1 分ずつ待つ（`waits.txt` に記録）。1つの nb の前に 120 分待っても空かなければ止まる（終了コード 3）。そのときはユーザーに伝え、空いてから同じコマンドで再開する。計測中にほかの重い処理を流さない
+- **共用機。** スクリプトが nb ごとに他ユーザー（root を含む）の CPU 使用率を確かめ、合計が **10%**（12-03 に 100% から下げた。3.0c）を超えていれば 1 分ずつ待つ（`waits.txt` に記録）。毎朝の自動更新（apt）も避ける（3.0c）。1つの nb の前に 120 分待っても空かなければ止まる（終了コード 3）。そのときはユーザーに伝え、空いてから同じコマンドで再開する。計測中にほかの重い処理を流さない
 - **変えない**：`~/Library`、`/usr/local`、`/opt`、`~/Download/build_*`、`~/.bashrc`、`scripts/hpc/lib/`。sudo は使わない。パッケージを入れない
 - **消さない。** `results/bench-gomp/` の中も消さない（途中で止まった nb のファイルはスクリプトが `aborted/` に移す）
 - **git：** ブランチ `feat/epyc-gomp-1202` 以外に push しない。main にマージしない。結果（`results/` の下）は git に入れない
@@ -72,7 +72,27 @@ bash $S/status.sh
 
 はじめに `[ok] 検算の確かめ: 2 点 pass` が出て、最後に `[完了] size 1024 r1: …（3963 点、欠測 0、… 秒、待ち 0 分）` が出ればよい。`status.sh` が「済みの分: 実時間 / 見積もり → 倍率」と、倍率で直した size ごとの1反復の時間を出す。**以降の予定はこの直した時間で立てる**（2048・4096 が終わるたびに `status.sh` で倍率を見直す）。倍率が 0.5 未満か 2 を超えたら、ユーザーに伝えてから先に進む。
 
-### 3.0b 【12-02・2 回目・最初にこれ】固定ありの結果を移す（消さない）
+### 3.0c 【12-03・最初にこれ】共用機の負荷と毎朝の自動更新への備え（スクリプトの直し。条件は変えない）
+
+**何が起きたか。** 12-02 06:56 に、size 2048 r2 の nb 92〜108 の計測が、`apt-daily-upgrade.timer`（毎朝の自動更新、unattended-upgrade）と重なり、GFlops がほかの回の約半分になった。そのとき他ユーザーの CPU は nb 92 で 99%、nb 96〜108 で 23〜26% で、前の上限（100%）の内側だったので、スクリプトは待たずに流した（確かめは各 nb の前に1回だけだった）。**この nb 92〜108 は EPYC の Claude が手で取り直し（`results/bench-gomp_redo_2048r2_nb92-108`、README つき）、devbox-lab で取り直しに差し替えた。**
+
+```bash
+git pull --ff-only       # 12-03 の版。流れている本が無いとき（status.sh の「いま流れているもの: なし」）に
+```
+
+直したこと（`run_size.sh`。cond.txt の条件の文字列は変えていないので、途中の本もそのまま再開できる）：
+
+1. **上限を下げた**：`CPU_LIMIT` の既定を 100 → **10**（普段は 1〜8%）。待つ動き（1 分ずつ、`WAIT_MAX`＝120 分で止まる）は同じ
+2. **毎朝の自動更新を避ける**：各 nb の前に、(a) `apt-daily-upgrade.service`・`apt-daily.service`・`unattended-upgrade`・`dpkg` が動いていれば待つ。(b) `apt-daily-upgrade.timer`・`apt-daily.timer` の次の時刻（`systemctl show -p NextElapseUSecRealtime`）が、その nb の終わる見込みより前なら、更新が動き出して止まるまで待つ（時刻を過ぎても動かないときは、その時刻＋80 分まで。ランダムの遅れが最大 60 分あるため）。nb の見込みは、同じ size の終わった nb の時間（`nb_times.csv`）から、無ければ 15 分。sudo は使わない。systemctl で timer が読めない機械では (b) を飛ばして `[note]` を出す。待ったことは `waits.txt` に理由つきで残る。**自動更新で待つのは上限なし**（更新が済めば進む。止まらない）
+3. **計測中の負荷も記録する**：各 nb の最中に、裏で 10 秒ごとに他ユーザーの CPU と更新の有無を記録（`monitor.txt`）。`nb_times.csv` に列 `other_cpu_max_during`（その nb の間の最大 %）と `apt_during`（前後・最中に更新が動いたら 1）を足した（前の版で始めた本を再開すると、前の行は空）
+4. **要確認の nb**：計測中の最大が上限（10%）を超えた nb、前後・最中に更新が動いた nb を `work/size<S>_r<R>/suspect_nb.txt`（nb・開始・理由のタブ区切り）に書く。データはそのまま残す（流し直さない）。終わりの表示と `status.sh` の列「要確認nb」に数が出る。正規の結果の横に `_suspect.txt` も置く
+5. **取り直し**：`bash $S/run_size.sh redo SIZE REP` で、その本の要確認の nb だけを同じ条件で流し直す。結果は `work/size<S>_r<R>/redo/nbNNN.csv` と、`results/bench-gomp/epyc_s1_smt-off_gomp_redo/epyc-gomp_size<S>_nb<a>-<b>_redo_th32_t1_<時刻>.csv`（と `_replaces.txt`：元のファイル名・取り直した nb の一覧・理由、`_meta.txt`・`_nbtimes.txt`・`_clock.txt`・`_affinity.txt`・`_waits.txt`）。**元の CSV・work は変えない。** 差し替えは devbox-lab で行う。取り直しがまた要確認なら採らずに `redo/aborted/` に移して終了コード 4（空いているときに同じコマンドでもう一度）。元の本が終わっていないと流せない
+
+**取り直しの進め方。** 1 つの size の 5 本が終わったら `status.sh` の「要確認nb」を見て、あれば各本を `run_size.sh redo SIZE REP` で取り直してから伝える（数と理由を `suspect_nb.txt` から書き写す）。数が多い（1 本で 10 nb を超える）ときは、取り直す前に伝える。
+
+**長い本（8192・16384）の注意。** 毎朝 06 時台（ランダムで〜07 時）に自動更新が動く。上の仕組みで避けるが、夜に始めて朝をまたぐと、更新が終わるまで（ふつう数分〜十数分、見込みの長い nb ではその nb の時間ぶん前から）待ちが入る。待ちは `waits.txt` に残り、計測には重ならない。
+
+### 3.0b 【12-02・2 回目・済み】固定ありの結果を移す（消さない）
 
 3.2c（bindab）の結果で、スレッドを固定しないことにした。固定ありで測った分（検算ありの size 1024 の 5 本、size 2048 の r1、bindab）を移し、size 1024 から固定なしで流し直す。
 
@@ -170,7 +190,8 @@ bash $S/status.sh
 | 3 | 欠測（GFlops が 0 の行） | どれも 0（あれば size・r・nb・ib を書く。測り直さない） |
 | 4 | `results/bench-gomp/epyc_s1_smt-off_gomp/*.csv` の数 | 25 |
 | 5 | 各 `_waits.txt` | 無いか、待った分が書いてある（合計の分を書く） |
-| 6 | 各 `_nbtimes.txt` の `other_cpu_pct` | どれも 100 以下 |
+| 6 | 各 `_nbtimes.txt` の `other_cpu_pct`・`other_cpu_max_during` | `other_cpu_pct` はどれも 10 以下（12-03 より前に流した分は 100 以下）。`other_cpu_max_during` が 10 を超えた nb は要確認に入っている |
+| 6b | `status.sh` の「要確認nb」、各 `_suspect.txt` | 無いか、すべて `run_size.sh redo` で取り直し済（数と理由を書き写す） |
 | 7 | 各 `_meta.txt` の `other_users_cpu_pct_end`、`再開` の行の数 | 書き写す |
 | 8 | `_clock.txt` | 値が並んでいる（解釈しない） |
 | 9 | `_affinity.txt` | `AFFINITY level=1` が 32 行、どれも `cpus=0-31`（固定なし） |
@@ -180,7 +201,7 @@ bash $S/status.sh
 
 - 3.1 の結果、3.2 の `ab` の summary.txt（そのまま）と 1024 r1 の実時間と倍率、全体の実時間（`status.sh` の表をそのまま）
 - 4 の表の結果、止まった・再開したこと（あれば）
-- 持ち帰るディレクトリ：`results/bench-gomp/`（`epyc_s1_smt-off_gomp/`・`work/`・`check_*` をすべて）。devbox-lab の `~/Download/epyc/` に置いてもらう
+- 持ち帰るディレクトリ：`results/bench-gomp/`（`epyc_s1_smt-off_gomp/`・`epyc_s1_smt-off_gomp_redo/`・`work/`・`check_*` をすべて）。devbox-lab の `~/Download/epyc/` に置いてもらう
 - `epyc_s1_smt-off_gomp/` の CSV は、tileQR_data の `raw_data/epyc_s1_smt-off_gomp/` にそのまま置ける名前（`epyc-gomp_size<S>_nb32-512_th32_t1_<開始の日付>_<時刻>.csv`）。取り込みは devbox-lab 側で行う
 
 ## 6. REPORT.md
@@ -190,6 +211,7 @@ bash $S/status.sh
 ## 7. ファイル
 
 - `run_size.sh SIZE REP` … 1 size × 1 反復（`--test=y`。12-02 に戻した）。`run_size.sh check` は事前確認だけ。`run_size.sh ab` は検算あり・なしの比べ
-- `status.sh` … どれが終わったか、見積もりの倍率
+- `run_size.sh redo SIZE REP` … 要確認の nb だけを取り直す（12-03 追加。3.0c）
+- `status.sh` … どれが終わったか、見積もりの倍率、要確認の nb の数
 - `other_cpu.py` … 他ユーザーの CPU 使用率（/proc を 2 秒あけて2回読む。ps の %CPU は起動からの平均なので使わない）
-- 結果の中身：`work/size<S>_r<REP>/` に nb ごとの `nbNNN.csv`、`nb_times.csv`（nb ごとの時間・他ユーザー・待ち・MHz）、`clock.txt`（60 秒ごと）、`meta.txt`、`affinity*.txt`、`run.log`、`points.log`。全部そろうと `epyc_s1_smt-off_gomp/` に正規の名前で置く
+- 結果の中身：`work/size<S>_r<REP>/` に nb ごとの `nbNNN.csv`、`nb_times.csv`（nb ごとの時間・他ユーザー（前と最中の最大）・待ち・MHz・自動更新）、`suspect_nb.txt`（要確認の nb）、`monitor.txt`（計測中 10 秒ごと）、`waits.txt`、`redo/`（取り直し）、`clock.txt`（60 秒ごと）、`meta.txt`、`affinity*.txt`、`run.log`、`points.log`。全部そろうと `epyc_s1_smt-off_gomp/` に正規の名前で置く

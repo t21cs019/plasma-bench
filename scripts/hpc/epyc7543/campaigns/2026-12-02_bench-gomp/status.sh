@@ -22,8 +22,18 @@ echo
 
 hm() { awk -v s="$1" 'BEGIN {printf "%d:%02d", s / 3600, (s % 3600) / 60}'; }
 
-printf '%-6s %-4s %-14s %6s %5s %8s %8s %6s\n' size rep 状態 行数 欠測 実時間 見積もり 待ち分
-act_sum=0; est_sum=0; remain=0
+printf '%-6s %-4s %-14s %6s %5s %8s %8s %6s  %s\n' size rep 状態 行数 欠測 実時間 見積もり 待ち分 要確認nb
+act_sum=0; est_sum=0; remain=0; sus_sum=0; sus_left=0
+# 要確認の nb（work/.../suspect_nb.txt。同じ nb は1つと数える）と、取り直し（redo）が済んだか
+sus_col() {
+    local w=$1 n
+    SUS="-"
+    [ -s "${w}/suspect_nb.txt" ] || return 0
+    n=$(awk -F'\t' '$1 ~ /^[0-9]+$/ {print $1}' "${w}/suspect_nb.txt" | sort -u | wc -l)
+    sus_sum=$((sus_sum + n))
+    if [ -f "${w}/redo/final_name.txt" ] && [ -f "${OUT_ROOT}/epyc_s1_smt-off_gomp_redo/$(cat "${w}/redo/final_name.txt")" ]; then SUS="${n}（取り直し済）"
+    else sus_left=$((sus_left + n)); SUS="${n}"; fi
+}
 for s in 1024 2048 4096 8192 16384; do
     for r in 1 2 3 4 5; do
         w="${OUT_ROOT}/work/size${s}_r${r}"
@@ -47,11 +57,14 @@ for s in 1024 2048 4096 8192 16384; do
             t=$(hm "${sec}")
             if [ "${st}" = 済 ]; then act_sum=$((act_sum + sec)); est_sum=$((est_sum + EST[$s])); fi
         fi
-        printf '%-6s %-4s %-14s %6s %5s %8s %8s %6s\n' "${s}" "r${r}" "${st}" "${rows}" "${zeros}" "${t}" "$(hm "${EST[$s]}")" "${wait}"
+        sus_col "${w}"
+        printf '%-6s %-4s %-14s %6s %5s %8s %8s %6s  %s\n' "${s}" "r${r}" "${st}" "${rows}" "${zeros}" "${t}" "$(hm "${EST[$s]}")" "${wait}" "${SUS}"
     done
 done
 echo
 echo "期待の行数: size 1024・2048・4096 は ${NPT[1024]}、8192・16384 は ${NPT[8192]}。欠測は 0 が期待"
+echo "要確認の nb（計測中に他ユーザーの CPU が上限を超えた・自動更新が動いた）: 計 ${sus_sum}、取り直しが済んでいないもの ${sus_left}"
+echo "  （理由は work/size<S>_r<R>/suspect_nb.txt。終わった本は run_size.sh redo S R で取り直せる）"
 if [ "${est_sum}" -gt 0 ]; then
     awk -v a="${act_sum}" -v e="${est_sum}" -v r="${remain}" 'BEGIN {
         k = a / e
@@ -70,6 +83,7 @@ if [ -n "${other}" ]; then
     for w in ${other}; do
         n=$(ls "${w}"nb[0-9]*.csv 2>/dev/null | wc -l)
         fin=$([ -f "${w}final_name.txt" ] && cat "${w}final_name.txt" || echo "（まだ）")
-        echo "  $(basename "${w}")  nb ${n} 個  正規の名前: ${fin}"
+        sus_col "${w%/}"
+        echo "  $(basename "${w}")  nb ${n} 個  正規の名前: ${fin}  要確認の nb: ${SUS}"
     done
 fi
