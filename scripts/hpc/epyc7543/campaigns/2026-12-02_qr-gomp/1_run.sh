@@ -7,7 +7,9 @@
 #       libplasma・libopenblas が ~/Library/plasma/lib・~/Library/openblas/lib から来ることを確かめ、違えば止める
 #     * 構成名は <過去の構成名>_gomp（epyc_s1_smt-off_gomp）。過去の epyc_s1_smt-off と混ぜない
 #     * 種類に trace・tracetls・perftrace を足した（trshim.so：4つのカーネルの1回ごとの時刻）
-#     * strace・IB_TABLE・IB_SWEEP は外した。ib = nb / IB_DIV（既定 4）
+#     * strace・IB_SWEEP は外した。ib = nb / IB_DIV（既定 4）
+#     * 12-02 追記：IB_TABLE（「size nb ib」の行の表。# は注釈）を渡したときだけ、ib を表から取る。
+#       表に無い (size, nb) があれば流す前に止める。渡さなければ今までどおり nb / IB_DIV
 #     * 1回ごとに他のユーザーの CPU を確かめ、上限を超えていたら下がるまで待つ（30 分で止める）
 #
 #   全実行に obshim.so を LD_PRELOAD する（plasmatest の omp_get_wtime の時刻＝計時区間を残す）。
@@ -26,7 +28,7 @@
 #     bash $S/1_run.sh
 #   変数（既定）:
 #     KINDS（stamp pass tls perf perftls trace tracetls perftrace） THREADS（32） SIZES（1024 2048 4096）
-#     NB_LIST（32 64 96 128 192） ROUNDS（3） IB_DIV（4） TIMEOUT（600 秒） MAX_OTHER_CPU（100） FORCE（0）
+#     NB_LIST（32 64 96 128 192） ROUNDS（3） IB_DIV（4） IB_TABLE（なし） TIMEOUT（600 秒） MAX_OTHER_CPU（100） FORCE（0）
 #     TAG（qr-gomp。結果のディレクトリ名に入る。試走は 2_estimate.sh が qr-gomp-trial にする）
 #   結果: results/benchmark/epyc_s1_smt-off_gomp_<TAG>_<時刻>/
 #     runs.csv  raw/  shim/（obshim）  perf/（reduce_perf の CSV、perftrace と round 1 の perf script）
@@ -45,6 +47,7 @@ SIZES=${SIZES:-"1024 2048 4096"}
 NB_LIST=${NB_LIST:-"32 64 96 128 192"}
 ROUNDS=${ROUNDS:-3}
 IB_DIV=${IB_DIV:-4}
+IB_TABLE=${IB_TABLE:-}
 TIMEOUT=${TIMEOUT:-600}
 MAX_OTHER_CPU=${MAX_OTHER_CPU:-100}
 FORCE=${FORCE:-0}
@@ -122,7 +125,15 @@ PERF_EV=cpu-clock
 
 CONDS=()
 for p in "${THREAD_LIST[@]}"; do
-    for s in ${SIZES}; do for nb in ${NB_LIST}; do CONDS+=("${s} ${nb} ${p} $(( nb / IB_DIV ))"); done; done
+    for s in ${SIZES}; do for nb in ${NB_LIST}; do
+        if [ -n "${IB_TABLE}" ]; then
+            ib=$(awk -v s="${s}" -v nb="${nb}" '!/^#/ && NF >= 3 && $1 == s && $2 == nb {print $3; exit}' "${IB_TABLE}")
+            [ -n "${ib}" ] || { echo "[ERROR] IB_TABLE（${IB_TABLE}）に size ${s} nb ${nb} が無い。止めてユーザーに伝える"; exit 1; }
+        else
+            ib=$(( nb / IB_DIV ))
+        fi
+        CONDS+=("${s} ${nb} ${p} ${ib}")
+    done; done
 done
 
 OUTDIR="results/benchmark/${CONFIG}_${TAG}_$(date +%Y%m%d_%H%M%S)"
@@ -137,7 +148,8 @@ LIB=$(readlink -f "$(awk '/libopenblas/ {print $3}' <<< "${LDD}")")
 {
     echo
     echo "# === 計測条件 ==="
-    echo "KINDS=${KIND_LIST[*]} THREADS=${THREADS} SIZES=${SIZES} NB_LIST=${NB_LIST} ROUNDS=${ROUNDS} IB_DIV=${IB_DIV} TAG=${TAG}"
+    echo "KINDS=${KIND_LIST[*]} THREADS=${THREADS} SIZES=${SIZES} NB_LIST=${NB_LIST} ROUNDS=${ROUNDS} IB_DIV=${IB_DIV} IB_TABLE=${IB_TABLE:-なし} TAG=${TAG}"
+    [ -n "${IB_TABLE}" ] && { echo "--- IB_TABLE"; cat "${IB_TABLE}"; }
     echo "branch: $(git -C "${REPO}" branch --show-current 2>/dev/null)"
     echo "plasmatest md5: $(md5sum "${PLASMA_TEST}" | cut -d' ' -f1)"
     cat "${L}/plasma/README.txt" 2>/dev/null || echo "(~/Library/plasma/README.txt なし)"

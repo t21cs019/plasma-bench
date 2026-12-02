@@ -1,0 +1,20 @@
+# EPYC 7543（p = 32）で各 nb の GFlops が最大だった ib（2026-12-02、devbox-lab が書いた）
+# 1024・2048：gomp の取り直し（構成 epyc_s1_smt-off_gomp、検算あり・固定なし、5 回の平均、tileQR_data derived/qr_sweep.parquet）
+# 4096    ：gomp ではまだ測っていないので、過去（libiomp5、epyc_s1_smt-off）のベンチマークの最速の ib
+#           （tileQR_data analysis/2026-11-24_task-overhead-cause/scripts/best_ib_epyc7543_p32.txt と同じ）
+# size nb ib
+1024 32 16
+1024 64 32
+1024 96 24
+1024 128 32
+1024 192 28
+2048 32 16
+2048 64 32
+2048 96 48
+2048 128 32
+2048 192 48
+4096 32 16
+4096 64 32
+4096 96 48
+4096 128 64
+4096 192 64
