@@ -53,8 +53,9 @@ fd="${OUT}/.fifo"; mkdir -p "${fd}"; mkfifo "${fd}/ctl" "${fd}/ack"
 perf stat -x, -C 0 -e cycles -D -1 --control "fifo:${fd}/ctl,${fd}/ack" -o "${OUT}/ctl_off.csv" -- sleep 0.3 > /dev/null 2>&1
 rc1=$?
 ( sleep 0.1; exec 3<> "${fd}/ctl" 4<> "${fd}/ack"; echo enable >&3; head -c 4 <&4 > "${OUT}/ctl_ack.txt" ) &
+bgpid=$!
 perf stat -x, -C 0 -e cycles -D -1 --control "fifo:${fd}/ctl,${fd}/ack" -o "${OUT}/ctl_on.csv" -- sleep 0.3 > /dev/null 2>&1
-rc2=$?; wait
+rc2=$?; wait "${bgpid}"   # 引数なしの wait は exec > >(tee) の tee も待ってしまい止まる（bash 5.1）
 rm -rf "${fd}"
 echo "--- 送らない（rc ${rc1}）"; cat "${OUT}/ctl_off.csv"
 echo "--- enable を送る（rc ${rc2}）、ack: $(cat "${OUT}/ctl_ack.txt" 2>/dev/null)"; cat "${OUT}/ctl_on.csv"
