@@ -4,8 +4,11 @@
 使い方：python3 $S/2_verify.py <結果のディレクトリ> [--expect 行数] [--ref qr-gomp の結果のディレクトリ]
   確かめること（[NG] が 1 つでもあれば最後に「NG あり」）：
     1. runs.csv の行数（--expect を渡したとき）、終了コードが 0、他のユーザーの CPU が 100% 以下
-    2. clk・clktls：enable・disable の ack が 1、ack を待った時間 < 2 ms、
-       perf が数えた区間の長さ ÷ Time が 0.97〜1.03（＝計時区間だけ数えた）、GHz が 1.0〜4.5 の間
+    2. clk・clktls：enable・disable の ack が 1、ack を待った時間 < 10 ms（Time の外なので、長くても Time は変わらない）、
+       perf が数えた区間が「Time ≤ 区間 ≤ Time ＋ 2 つの ack を待った時間 ＋ 0.5 ms」（下限は Time × 0.99）、GHz が 1.0〜4.5 の間
+       （12-14 に直した：数え始めは enable の ack の前、数え終わりは disable の ack の前なので、区間は Time より
+        最大で 2 つの ack を待った時間だけ長くなる。EPYC 7543 では ack に 0.8〜2.5 ms かかり、区間は Time より 1.4〜1.7 ms 長かった。
+        初めの版は「区間 ÷ Time が 0.97〜1.03、ack < 2 ms」で、size 2048 の試しで NG になった）
     3. prof：試料が区間を覆っている（prof_cover = 1）、区間の中の試料が 1 つ以上、trace が理屈と合う（trace_ok = 1）
   情報として出すもの（NG にはしない）：
     種類 × size × nb の Time・GHz・C0 の中央値。--ref を渡すと、qr-gomp の stamp の Time の中央値との比
@@ -54,11 +57,12 @@ for r in rows:
         if r["enable_acked"] != "1" or r["disable_acked"] != "1":
             NG(f"{tag}: ack が来ていない（enable {r['enable_acked']}、disable {r['disable_acked']}）")
         for k in ("enable_wait_us", "disable_wait_us"):
-            if (fl(r[k]) or 0) > 2000:
-                NG(f"{tag}: {k} = {r[k]} us（2 ms 超え）")
-        wr = fl(r["win_ratio"])
-        if wr is None or not 0.97 <= wr <= 1.03:
-            NG(f"{tag}: 数えた区間 ÷ Time = {r['win_ratio']}（0.97〜1.03 の外）")
+            if (fl(r[k]) or 0) > 10000:
+                NG(f"{tag}: {k} = {r[k]} us（10 ms 超え）")
+        win, t = fl(r["win_sec"]), fl(r["Time_sec"])
+        slack = ((fl(r["enable_wait_us"]) or 0) + (fl(r["disable_wait_us"]) or 0)) * 1e-6 + 0.5e-3
+        if win is None or t is None or not (t * 0.99 <= win <= t + slack):
+            NG(f"{tag}: 数えた区間 {r['win_sec']} s が Time {r['Time_sec']} s 〜 Time＋{slack * 1e3:.2f} ms の外")
         g = fl(r["ghz_mean"])
         if g is None or not 1.0 <= g <= 4.5:
             NG(f"{tag}: GHz = {r['ghz_mean']}")

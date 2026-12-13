@@ -99,7 +99,7 @@ du -sh $D
 ```
 
 - 期待
-  - 2_verify.py が `[完了] NG なし`
+  - 2_verify.py が `[完了] NG なし`（12-14 に clk・clktls の区間の確かめを直した：区間は Time より、最大で 2 つの ack を待った時間だけ長くてよい。ack を待つ上限は 10 ms）
   - warn・wait が 0（あれば行を写す）
   - check.txt と script.gz がそれぞれ 45 個
 - 2_verify.py の「中央値（情報）」の表は、REPORT.md に写す（解釈はしない）
