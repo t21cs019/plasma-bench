@@ -20,17 +20,20 @@
 #
 #   使い方（plasma-bench の直下で。ブランチ feat/qr-pscan。tmux の中で）:
 #     EVSET=msr bash $S/1_run.sh
+#   12-15 追記：AOBA・不老・弐でも同じスクリプトを使う（MACHINE=aoba|flow。既定 epyc7543）。ジョブは
+#     scripts/hpc/{aoba,flow}/campaigns/2026-12-16_qr-pscan/job.sh。機種ごとに変えるのは THREADS・NB_LIST・EVSET・CLKCTL だけ
 #   変数（既定）:
 #     KINDS（stamp pass tls perf trace clk） THREADS（4 8 16 32） SIZES（1024 2048 4096） NB_LIST（32 64 96 128 192）
-#     ROUNDS（3） IB_DIV（4） EVSET（msr。qr-clock の 0_check.sh の結果） TIMEOUT（900 秒） MAX_OTHER_CPU（100） FORCE（0） TAG（qr-pscan）
-#   結果: results/benchmark/epyc_s1_smt-off_gomp_<TAG>_<時刻>/
+#     ROUNDS（3） IB_DIV（4） EVSET（msr | basic | auto。auto は msr の事象があれば msr） TIMEOUT（900 秒） MAX_OTHER_CPU（100） FORCE（0） TAG（qr-pscan）
+#     CLKCTL（fifo | none。none は perf stat が --control を受け付けないとき：clk はプロセス全体を数える（区間だけではない））
+#   結果: results/benchmark/<構成名>_gomp_<TAG>_<時刻>/（EPYC 7543 は epyc_s1_smt-off）
 #     runs.csv  raw/  shim/（obshim）  perf/（perf：reduce_perf の CSV と script.gz、clk：perf stat と CPU ごとの値）
 #     trace/（<tag>.bin.gz・<tag>.json・<tag>_kern.csv・<tag>.check.txt）  meta.txt・run.log・libgomp_*
 # =============================================================================
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 QR="$(cd "${HERE}/../2026-12-02_qr-gomp" && pwd)"
-export MACHINE=epyc7543
+export MACHINE=${MACHINE:-epyc7543}
 PB="${PLASMA_BENCH:-$PWD}"
 # shellcheck source=/dev/null
 source "${PB}/scripts/hpc/lib/common.sh"
@@ -42,12 +45,21 @@ NB_LIST=${NB_LIST:-"32 64 96 128 192"}
 ROUNDS=${ROUNDS:-3}
 IB_DIV=${IB_DIV:-4}
 EVSET=${EVSET:-msr}
+CLKCTL=${CLKCTL:-fifo}
 TIMEOUT=${TIMEOUT:-900}
 MAX_OTHER_CPU=${MAX_OTHER_CPU:-100}
 FORCE=${FORCE:-0}
 TAG=${TAG:-qr-pscan}
 read -r -a KIND_LIST <<< "${KINDS}"
 read -r -a THREAD_LIST <<< "${THREADS}"
+if [ "${EVSET}" = auto ]; then
+    EVSET=basic
+    ls /sys/bus/event_source/devices/msr/events/aperf /sys/bus/event_source/devices/msr/events/mperf \
+       /sys/bus/event_source/devices/msr/events/tsc > /dev/null 2>&1 && EVSET=msr
+fi
+case "${CLKCTL}" in fifo|none) ;; *) echo "[ERROR] CLKCTL は fifo か none"; exit 1 ;; esac
+# bash 4（AOBA の RHEL 8）には EPOCHREALTIME が無い
+now() { if [ -n "${EPOCHREALTIME:-}" ]; then echo "${EPOCHREALTIME}"; else date +%s.%N; fi; }
 case "${EVSET}" in
     msr)   CLK_EV="cycles,msr/aperf/,msr/mperf/,msr/tsc/" ;;
     basic) CLK_EV="cycles,cpu-clock" ;;
@@ -138,13 +150,23 @@ LIB=$(readlink -f "$(awk '/libopenblas/ {print $3}' <<< "${LDD}")")
 {
     echo
     echo "# === 計測条件 ==="
-    echo "KINDS=${KIND_LIST[*]} THREADS=${THREADS} SIZES=${SIZES} NB_LIST=${NB_LIST} ROUNDS=${ROUNDS} IB_DIV=${IB_DIV} EVSET=${EVSET} CLK_EV=${CLK_EV} PERF_EV=${PERF_EV} TAG=${TAG}"
+    echo "MACHINE=${MACHINE} KINDS=${KIND_LIST[*]} THREADS=${THREADS} SIZES=${SIZES} NB_LIST=${NB_LIST} ROUNDS=${ROUNDS} IB_DIV=${IB_DIV} EVSET=${EVSET} CLKCTL=${CLKCTL} CLK_EV=${CLK_EV} PERF_EV=${PERF_EV} TAG=${TAG}"
     echo "branch: $(git -C "${REPO}" branch --show-current 2>/dev/null) $(git -C "${REPO}" rev-parse --short HEAD 2>/dev/null)"
     echo "plasmatest md5: $(md5sum "${PLASMA_TEST}" | cut -d' ' -f1)"
     cat "${L}/plasma/README.txt" 2>/dev/null || echo "(~/Library/plasma/README.txt なし)"
     echo "perf: $(perf --version 2>&1 | head -1)"
     echo "perf_event_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null) kptr_restrict=$(cat /proc/sys/kernel/kptr_restrict 2>/dev/null)"
     echo "cpufreq: driver=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_driver 2>/dev/null) governor=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null) boost=$(cat /sys/devices/system/cpu/cpufreq/boost 2>/dev/null)"
+    # 12-15：クロックの環境（qr-clock の「governor が下げている」という推定を機種どうしで比べるため）。
+    # 使う CPU（0〜MAX_P-1）の値を、同じ値どうしまとめて出す（値 → その CPU の数）
+    echo "amd_pstate status: $(cat /sys/devices/system/cpu/amd_pstate/status 2>/dev/null || echo '-')"
+    echo "cpuidle: driver=$(cat /sys/devices/system/cpu/cpuidle/current_driver 2>/dev/null) governor=$(cat /sys/devices/system/cpu/cpuidle/current_governor_ro 2>/dev/null || cat /sys/devices/system/cpu/cpuidle/current_governor 2>/dev/null)"
+    for f in scaling_driver scaling_governor scaling_min_freq scaling_max_freq cpuinfo_min_freq cpuinfo_max_freq \
+             related_cpus affected_cpus energy_performance_preference; do
+        echo "cpufreq ${f}: $(for c in $(seq 0 $(( MAX_P - 1 ))); do cat "/sys/devices/system/cpu/cpu${c}/cpufreq/${f}" 2>/dev/null || echo '-'; done \
+                             | sort | uniq -c | awk '{n = $1; $1 = ""; printf "[%s ×%d] ", substr($0, 2), n}')"
+    done
+    command -v cpupower > /dev/null && { echo "# cpupower frequency-info"; cpupower frequency-info 2>&1 | head -30; }
     echo "THP=$(cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null)"
     echo "libopenblas: ${LIB}"; md5sum "${LIB}"
     echo "libplasma: ${LP}"; md5sum "${LP}"
@@ -184,16 +206,18 @@ run_one() {
     mode=$(mode_of "${kind}")
     local tag="${kind}_p${P}_s${size}_nb${nb}_r${round}"
     local raw="${OUTDIR}/raw/${tag}.txt" sj="${OUTDIR}/shim/${tag}.jsonl" tp="${OUTDIR}/trace/${tag}"
-    local ex=0 t0=${EPOCHREALTIME} tok="" oc1 ld1 cpus freq=""
+    local ex=0 t0 tok="" oc1 ld1 cpus freq=""
+    t0=$(now)
     wait_quiet
     oc1=$(other_cpu); ld1=$(cut -d' ' -f1 /proc/loadavg)
     hpc_select_nodes "${P}"
     hpc_set_cond close bind
     export OMP_NUM_THREADS="${P}"
-    cpus="0-$(( P - 1 ))"
+    # clk で数える CPU：固定（close）で使う先頭の P 個（numactl が許す CPU の番号順。SMT なし）
+    cpus=$(numactl "${NUMACTL_ARGS[@]}" --show | awk -v p="${P}" '/^physcpubind:/ {s = $2; for (i = 3; i <= p + 1 && i <= NF; i++) s = s "," $i; print s}')
     local pre="${SO}" ctl=""
     [ "${kind}" = trace ] && pre="${SO} ${TSO}"
-    if [ "${kind}" = clk ]; then
+    if [ "${kind}" = clk ] && [ "${CLKCTL}" = fifo ]; then
         rm -f "${FIFO}/ctl" "${FIFO}/ack"; mkfifo "${FIFO}/ctl" "${FIFO}/ack"
         ctl="${FIFO}/ctl,${FIFO}/ack"
     fi
@@ -205,12 +229,20 @@ run_one() {
         stamp|pass|tls|trace)
             timeout "${TIMEOUT}" "${cmd[@]}" > "${raw}" 2>&1 || ex=$? ;;
         clk)
-            timeout "${TIMEOUT}" perf stat -x, -A -C "${cpus}" -e "${CLK_EV}" -D -1 \
-                --control "fifo:${FIFO}/ctl,${FIFO}/ack" -o "${ps}" -- "${cmd[@]}" > "${raw}" 2>&1 || ex=$? ;;
+            if [ "${CLKCTL}" = fifo ]; then
+                timeout "${TIMEOUT}" perf stat -x, -A -C "${cpus}" -e "${CLK_EV}" -D -1 \
+                    --control "fifo:${FIFO}/ctl,${FIFO}/ack" -o "${ps}" -- "${cmd[@]}" > "${raw}" 2>&1 || ex=$?
+            else
+                timeout "${TIMEOUT}" perf stat -x, -A -C "${cpus}" -e "${CLK_EV}" \
+                    -o "${ps}" -- "${cmd[@]}" > "${raw}" 2>&1 || ex=$?
+            fi ;;
         perf)
             # 試料の間隔：qr-gomp と同じ決め方（短い実行は細かく）
             if   [ "${size}" -le 2048 ]; then freq=9999
             elif [ "${nb}" -le 64 ]; then freq=999; else freq=1999; fi
+            # p が 32 を超えるときは、試料の総数が p = 32 と同じくらいになるよう間隔を広げる（不老・弐の p 192 で script が大きくなりすぎないように）
+            [ "${P}" -gt 32 ] && freq=$(( freq * 32 / P ))
+            [ "${freq}" -lt 99 ] && freq=99
             timeout "${TIMEOUT}" perf record -k CLOCK_MONOTONIC -e "${PERF_EV}" -F "${freq}" -o "${pd}" -- "${cmd[@]}" \
                 > "${raw}" 2> "${OUTDIR}/perf/${tag}.rec.txt" || ex=$? ;;
     esac
@@ -241,7 +273,7 @@ run_one() {
         else tok=0; echo "[warn] trace の出力が無い: ${tag}" | tee -a "${OUTDIR}/run.log"; fi
     fi
     [ "${ex}" -ne 0 ] && echo "[warn] 終了コード ${ex}: ${tag}" | tee -a "${OUTDIR}/run.log"
-    echo "${round},${kind},${mode},${P},${size},${nb},${ib},${t:-},${gf:-},${freq},${oc1},${ld1},${ex},$(awk -v a="${t0}" -v b="${EPOCHREALTIME}" 'BEGIN {printf "%.2f", b - a}'),${EVSET},${red},${tok}" >> "${CSV}"
+    echo "${round},${kind},${mode},${P},${size},${nb},${ib},${t:-},${gf:-},${freq},${oc1},${ld1},${ex},$(awk -v a="${t0}" -v b="$(now)" 'BEGIN {printf "%.2f", b - a}'),${EVSET},${red},${tok}" >> "${CSV}"
     local r3
     r3=$(cut -d, -f17 <<< "${red}")
     printf "r%d %-5s p%-3d size %5d nb %3d  %8s s  %8s GFlops  ③ %-9s ms  other_cpu %s%%  trace %s  (%d sec)\n" \

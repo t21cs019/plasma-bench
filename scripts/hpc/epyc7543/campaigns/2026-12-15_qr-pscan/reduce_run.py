@@ -96,13 +96,13 @@ if a.perf:
                              aperf=None, mperf=None, tsc=None))
     if rows:
         g = [r["ghz"] for r in rows]
-        out.update(ghz_mean=f(st.fmean(g)), ghz_min=f(min(g)), ghz_max=f(max(g)),
-                   win_sec=f(st.fmean(r["win_sec"] for r in rows), "{:.6f}"))
+        out.update(ghz_mean=f(st.mean(g)), ghz_min=f(min(g)), ghz_max=f(max(g)),
+                   win_sec=f(st.mean(r["win_sec"] for r in rows), "{:.6f}"))
         c0 = [r["c0"] for r in rows if r["c0"] is not None]
         if c0:
-            out["c0_mean"] = f(st.fmean(c0))
+            out["c0_mean"] = f(st.mean(c0))
         if a.time > 0:
-            out["win_ratio"] = f(st.fmean(r["win_sec"] for r in rows) / a.time)
+            out["win_ratio"] = f(st.mean(r["win_sec"] for r in rows) / a.time)
         if a.percpu:
             with open(a.percpu, "w") as w:
                 keys = ["cpu", "ghz", "c0", "win_sec", "cycles", "aperf", "mperf", "tsc"]
